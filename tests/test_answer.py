@@ -233,3 +233,39 @@ def test_text_diff_property():
             keep = len(before) - back
             assert before[:keep] == target[:keep]
             assert keep == len(before) or keep == len(target) or before[keep] != target[keep]
+
+
+def test_web_v1_shorthand_format():
+    """网页版现在的实际格式：新消息用 {"v": {"message": …}} 简写，第一个 patch 之后正文全是 {"v": [ … ]}，
+    每次除了正文还顺带改 metadata。正文不能因为 patch 里最后一处改的是 metadata 就写错地方。"""
+    def system(mid):
+        return message(mid, "system", parts=[""], status="finished_successfully", end_turn=True,
+                       metadata={"is_visually_hidden_from_conversation": True})
+
+    events = ["v1", {"type": "resume_conversation_token", "token": "x", "conversation_id": CID}]
+    events.append({"p": "", "o": "add", "v": {"message": message("u1", "user", parts=["介绍长江"], status="finished_successfully"),
+                                              "conversation_id": CID}})
+    events.append({"v": {"message": system("s1"), "conversation_id": CID}})
+    events.append({"v": {"message": system("s2"), "conversation_id": CID}})
+    reply = message("r1", parts=["长"], metadata={"model_dil_v2": {"constants": {"0": "长"}, "fallbackMarkdown": "长"}})
+    events.append({"v": {"message": reply, "conversation_id": CID}})
+
+    def piece(text, total):
+        return [{"p": "/message/content/parts/0", "o": "append", "v": text},
+                {"p": "/message/metadata/model_dil_v2/constants", "o": "append", "v": {"0": total}},
+                {"p": "/message/metadata/model_dil_v2/fallbackMarkdown", "o": "append", "v": text}]
+
+    total = "长"
+    for index, text in enumerate(["江是中国第一大", "河，也是世界", "第三长河。"]):
+        total += text
+        events.append({"o": "patch", "v": piece(text, total)} if index == 0 else {"v": piece(text, total)})
+    events.append({"v": [{"p": "/message/status", "o": "replace", "v": "finished_successfully"},
+                         {"p": "/message/end_turn", "o": "replace", "v": True},
+                         {"p": "/message/metadata", "o": "append", "v": {"is_complete": True}}]})
+    events.append({"type": "message_marker", "conversation_id": CID, "message_id": "r1", "marker": "last_token"})
+    assembler, out = run(events)
+    assert replay(out) == "长江是中国第一大河，也是世界第三长河。"
+    assert assembler.end_message_id == "r1"
+    metadata = assembler.decoder.message(next(k for k in assembler.decoder.order
+                                              if assembler.decoder.message(k).get("id") == "r1"))["metadata"]
+    assert metadata["model_dil_v2"]["fallbackMarkdown"] == "长江是中国第一大河，也是世界第三长河。"

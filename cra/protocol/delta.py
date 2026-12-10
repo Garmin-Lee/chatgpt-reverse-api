@@ -104,10 +104,23 @@ class DeltaDecoder:
         if obj.get("c") is not None:
             self._c = str(obj["c"])
             self._current = self._alias.get(self._c, self._c)
-        # 省略了哪一项就沿用上一次的那一项（只有 v 的简写就是两项都沿用）
+        # 省略了哪一项就沿用上一次（最外层）的那一项。只有 v 的简写最常见：
+        #   {"v": "字"}                 接着往上次的位置追加
+        #   {"v": [{"p":…, "o":…}, …]}  再来一次 patch（打完第一个 patch 以后正文都是这样来的）
+        #   {"v": {"message": {…}}}     新的一条消息（相当于 p="" 的 add）
+        value = obj.get("v")
         op = obj["o"] if "o" in obj else self._last_op
         path = obj["p"] if "p" in obj else self._last_path
-        self._apply(op, path, obj.get("v"), step)
+        if "o" not in obj and "p" not in obj:
+            if isinstance(value, dict) and isinstance(value.get("message"), dict):
+                op, path = "add", ""
+            elif isinstance(value, list) and value and all(isinstance(x, dict) and ("p" in x or "o" in x) for x in value):
+                op = "patch"
+        # 只记最外层的：patch 里面的几处改动不算“上一次”
+        self._last_op = op
+        if path is not None:
+            self._last_path = path
+        self._apply(op, path, value, step)
 
     def _apply(self, op: str | None, path: str | None, value: Any, step: Step) -> None:
         if op == "patch":
@@ -119,7 +132,6 @@ class DeltaDecoder:
             return
         if op is None or path is None:
             return
-        self._last_op, self._last_path = op, path
         if path == "" and op in ("add", "replace"):
             self._new_slot(value, step)
             return
