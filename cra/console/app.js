@@ -232,7 +232,7 @@
   }
 
   function railItem(tag, attrs, name, label) {
-    return h(tag, { ...attrs, class: "rail-item " + (attrs.class || ""), "aria-label": label }, icon(name), h("span", { class: "tip" }, label));
+    return h(tag, { ...attrs, class: "rail-item " + (attrs.class || "") }, icon(name), h("span", { class: "label" }, label));
   }
 
   async function render() {
@@ -253,7 +253,8 @@
     const main = h("main", { class: "sheet" });
     root.append(h("div", { class: "shell" },
       h("nav", { class: "rail" },
-        h("div", { class: "rail-logo", title: "chatgpt-reverse-api v" + state.version }, icon("logo")),
+        h("div", { class: "rail-brand" }, icon("logo"),
+          h("div", { class: "brand-text" }, h("div", { class: "brand-name" }, "chatgpt-reverse-api"), h("div", { class: "brand-ver" }, "v" + state.version))),
         PAGES.map(([key, label]) => railItem("a", { href: "#/" + key, class: key === page ? "on" : "", "aria-current": key === page ? "page" : null }, key, label)),
         h("div", { class: "rail-foot" }, railItem("button", { type: "button", onclick: logout }, "logout", "退出登录"))),
       main));
@@ -657,7 +658,7 @@
       h("button", { class: "btn primary", onclick: addProxy }, "添加代理")));
 
     const picker = proxyPicker(data.default_proxy, { defaultText: data.env_proxy ? "环境变量 CRA_PROXY（" + data.env_proxy + "）" : "直连（没有设置 CRA_PROXY）" });
-    const result = h("span", { class: "muted" });
+    const result = h("p", { class: "proxy-result" });
     const save = h("button", { class: "btn primary", type: "button" }, "保存");
     const test = h("button", { class: "btn", type: "button" }, "测试默认出口");
     save.addEventListener("click", async () => {
@@ -686,7 +687,7 @@
       }
     });
     main.append(h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "默认出口")),
-      h("div", { class: "card-body" }, picker, h("div", { class: "inline" }, save, test, result))));
+      h("div", { class: "card-body" }, h("div", { class: "proxy-default" }, picker, save, test), result)));
 
     const card = h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "代理列表")));
     main.append(card);
