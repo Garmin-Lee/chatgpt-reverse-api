@@ -4,7 +4,7 @@
 
     conversation  {"conversation_id"}                 拿到会话编号（新会话第一次出现时）
     text          {"delta", "back"}                    回答正文：先退回 back 个字，再接上 delta
-    reasoning     {"delta", "back"}                    思考摘要的文字（只在要求时给）
+    reasoning     {"delta", "back", "title"}           思考摘要的文字（只在要求时给）；title 是最新一段思考的标题（ChatGPT 上思考时那一行灰字）
     tool          {"name", "message_id"}               调用了一次工具（代码和工具输出不进正文）
     thinking      {"after_text"}                       开始（又一次）思考
     title         {"title"}                            会话标题
@@ -168,7 +168,12 @@ class AnswerAssembler:
         return "\n\n".join([p.rstrip() for p in parts[:-1]] + [parts[-1]]).rstrip()
 
     def _compose_thoughts(self) -> str:
+        return self._thoughts_now()[0]
+
+    def _thoughts_now(self) -> tuple[str, str]:
+        """到目前为止的思考摘要（每段“标题\n内容”，段与段之间空一行）和最新一段的标题。"""
         blocks: list[str] = []
+        title = ""
         for msg in self._live_messages():
             if kind_of(msg) != Kind.THOUGHTS:
                 continue
@@ -176,13 +181,16 @@ class AnswerAssembler:
                 block = "\n".join(x for x in (item["title"], item["text"]) if x)
                 if block:
                     blocks.append(block)
-        return "\n\n".join(blocks)
+                if item["title"]:
+                    title = item["title"]
+        return "\n\n".join(blocks), title
 
     def _sync(self, out: list[Event], final: bool) -> None:
         if self.reasoning:
-            back, delta = self._thoughts.update(self._compose_thoughts())
+            text, title = self._thoughts_now()
+            back, delta = self._thoughts.update(text)
             if back or delta:
-                out.append(Event("reasoning", {"delta": delta, "back": back}))
+                out.append(Event("reasoning", {"delta": delta, "back": back, "title": title}))
         back, delta = self._text.update(self._compose_text(final))
         if back or delta:
             out.append(Event("text", {"delta": delta, "back": back}))

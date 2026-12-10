@@ -120,6 +120,8 @@ def test_thinking_again_after_text_and_second_reply():
     assert thinking == [False, True]
     assert replay(out) == "第一段\n\n第二段"
     assert replay(out, "reasoning") == "先想\n想一想\n\n再想\n又想了想"
+    titles = [e.data["title"] for e in out if e.kind == "reasoning"]
+    assert titles[0] == "先想" and titles[-1] == "再想"
     assert [e for e in out if e.kind == "finish"][0].data["message_id"] == "reply-2"
 
 
