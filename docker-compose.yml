@@ -1,0 +1,19 @@
+services:
+  cra:
+    build: .
+    image: chatgpt-reverse-api:local
+    container_name: chatgpt-reverse-api
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      # 只监听本机；要从外网访问请放在 HTTPS 反向代理后面（见 README）
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - cra-data:/data
+    extra_hosts:
+      # 代理跑在宿主机上时，写成 http://host.docker.internal:端口
+      - "host.docker.internal:host-gateway"
+
+volumes:
+  cra-data:
