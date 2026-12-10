@@ -154,7 +154,7 @@
         }
       });
       box.showModal();
-      const first = body && body.querySelector && body.querySelector("input, textarea, select");
+      const first = body && body.querySelector && body.querySelector("input[type=text], input[type=password], textarea");
       if (first) first.focus();
     });
   }
@@ -215,6 +215,26 @@
     return PAGES.some(([key]) => key === name) ? name : "overview";
   }
 
+  // 左栏图标：24 格，1.6 的线（选中时加粗），圆头圆角
+  const ICONS = {
+    logo: ["M5 4.75h14A2.25 2.25 0 0 1 21.25 7v8.5A2.25 2.25 0 0 1 19 17.75h-7.5L7 21.25v-3.5H5A2.25 2.25 0 0 1 2.75 15.5V7A2.25 2.25 0 0 1 5 4.75z", "M9 9.5 7 11.25 9 13M15 9.5l2 1.75L15 13"],
+    overview: ["M4 6.25A2.25 2.25 0 0 1 6.25 4h2.5A2.25 2.25 0 0 1 11 6.25v2.5A2.25 2.25 0 0 1 8.75 11h-2.5A2.25 2.25 0 0 1 4 8.75z", "M13 6.25A2.25 2.25 0 0 1 15.25 4h2.5A2.25 2.25 0 0 1 20 6.25v2.5A2.25 2.25 0 0 1 17.75 11h-2.5A2.25 2.25 0 0 1 13 8.75z", "M4 15.25A2.25 2.25 0 0 1 6.25 13h2.5A2.25 2.25 0 0 1 11 15.25v2.5A2.25 2.25 0 0 1 8.75 20h-2.5A2.25 2.25 0 0 1 4 17.75z", "M13 15.25A2.25 2.25 0 0 1 15.25 13h2.5A2.25 2.25 0 0 1 20 15.25v2.5A2.25 2.25 0 0 1 17.75 20h-2.5A2.25 2.25 0 0 1 13 17.75z"],
+    accounts: ["M9 4.5a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7z", "M3.25 19.75c.75-3.3 3-5.25 5.75-5.25s5 1.95 5.75 5.25", "M15.5 4.9a3.5 3.5 0 0 1 0 6.2", "M17.25 14.8c1.75.75 2.9 2.45 3.25 4.95"],
+    keys: ["M8 11a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9z", "M11.2 12.3 19.5 4", "M16.25 7.25l2.5 2.5", "M13.75 9.75l2 2"],
+    proxies: ["M12 3.5a8.5 8.5 0 1 1 0 17 8.5 8.5 0 0 1 0-17z", "M3.75 12h16.5", "M12 3.5c2.25 2.35 3.4 5.2 3.4 8.5s-1.15 6.15-3.4 8.5c-2.25-2.35-3.4-5.2-3.4-8.5s1.15-6.15 3.4-8.5z"],
+    calls: ["M9 6.5h11", "M9 12h11", "M9 17.5h11", "M4.25 6.5h.5", "M4.25 12h.5", "M4.25 17.5h.5"],
+    usage: ["M5.5 20v-7", "M12 20V4", "M18.5 20V10"],
+    logout: ["M13.5 4.25h3.75a2.5 2.5 0 0 1 2.5 2.5v10.5a2.5 2.5 0 0 1-2.5 2.5H13.5", "M9.5 8 5.5 12l4 4", "M5.75 12H15"],
+  };
+
+  function icon(name) {
+    return svg("svg", { class: "icon", viewBox: "0 0 24 24", "aria-hidden": "true" }, (ICONS[name] || []).map((d) => svg("path", { d })));
+  }
+
+  function railItem(tag, attrs, name, label) {
+    return h(tag, { ...attrs, class: "rail-item " + (attrs.class || ""), "aria-label": label }, icon(name), h("span", { class: "tip" }, label));
+  }
+
   async function render() {
     root.textContent = "";
     if (!state.logged) {
@@ -228,29 +248,28 @@
       }
     }
     const page = currentPage();
-    const main = h("main", { class: "main" });
-    const nav = h("nav", { class: "nav" }, PAGES.map(([key, label]) =>
-      h("a", { href: "#/" + key, class: key === page ? "on" : "" }, label)));
+    const title = (PAGES.find(([key]) => key === page) || [])[1] || "";
+    document.title = title + " · chatgpt-reverse-api";
+    const main = h("main", { class: "sheet" });
     root.append(h("div", { class: "shell" },
-      h("aside", { class: "side" },
-        h("div", { class: "brand" }, h("div", { class: "brand-mark" }, "CR"),
-          h("div", {}, h("div", { class: "brand-name" }, "chatgpt-reverse-api"), h("div", { class: "brand-ver" }, "v" + state.version))),
-        nav,
-        h("div", { class: "side-foot" }, h("button", { class: "btn ghost small", onclick: logout }, "退出登录"))),
+      h("nav", { class: "rail" },
+        h("div", { class: "rail-logo", title: "chatgpt-reverse-api v" + state.version }, icon("logo")),
+        PAGES.map(([key, label]) => railItem("a", { href: "#/" + key, class: key === page ? "on" : "", "aria-current": key === page ? "page" : null }, key, label)),
+        h("div", { class: "rail-foot" }, railItem("button", { type: "button", onclick: logout }, "logout", "退出登录"))),
       main));
     try {
       await VIEWS[page](main);
     } catch (err) {
-      main.append(h("div", { class: "card" }, h("div", { class: "empty" }, "加载失败：" + err.message)));
+      main.append(h("div", { class: "empty" }, "加载失败：" + err.message));
     }
   }
 
   function loginView() {
     const input = h("input", { type: "password", autocomplete: "current-password", placeholder: "管理密钥" });
     const error = h("p", { class: "error-text hidden" });
-    const button = h("button", { class: "btn primary", type: "submit" }, "登录");
-    const form = h("form", {}, error, field("管理密钥", input,
-      "启动时设置的 CRA_ADMIN_KEY；没设置的话在数据目录的 admin_key.txt 里"), button);
+    const button = h("button", { class: "btn primary block", type: "submit" }, "登录");
+    const form = h("form", {}, input, error, button,
+      h("p", { class: "hint center" }, "管理密钥是启动时设置的 CRA_ADMIN_KEY；没设置的话在数据目录的 admin_key.txt 里"));
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       button.disabled = true;
@@ -267,9 +286,10 @@
       }
     });
     setTimeout(() => input.focus(), 0);
-    return h("div", { class: "login" }, h("div", { class: "card" },
-      h("div", { class: "brand-mark" }, "CR"), h("h1", {}, "管理后台"),
-      h("p", {}, "chatgpt-reverse-api：管理账号、调用密钥和代理。"), form));
+    document.title = "登录 · chatgpt-reverse-api";
+    return h("div", { class: "login" }, h("div", { class: "login-box" },
+      h("div", { class: "login-mark" }, icon("logo")), h("h1", {}, "chatgpt-reverse-api"),
+      h("p", { class: "muted" }, "登录管理后台"), form));
   }
 
   async function logout() {
@@ -278,9 +298,13 @@
     render();
   }
 
+  // 每页顶上一行：标题 + 右边的按钮（停在顶上）；下面一行灰色小字说明
   function head(title, desc, ...actions) {
-    return h("div", { class: "page-head" }, h("div", {}, h("h1", {}, title), desc ? h("p", {}, desc) : null),
-      actions.length ? h("div", { class: "actions" }, actions) : null);
+    const frag = document.createDocumentFragment();
+    frag.append(h("div", { class: "page-head" }, h("h1", {}, title),
+      actions.length ? h("div", { class: "actions" }, actions) : null));
+    if (desc) frag.append(h("p", { class: "page-desc" }, desc));
+    return frag;
   }
 
   // ---------- 总览 ----------
@@ -295,21 +319,24 @@
       cols.push({ day, ok: d.ok || 0, bad: (d.calls || 0) - (d.ok || 0) });
     }
     const max = Math.max(1, ...cols.map((c) => c.ok + c.bad));
-    const W = 700, H = 160, pad = 22, bw = (W - 20) / cols.length;
-    const chart = svg("svg", { viewBox: "0 0 " + W + " " + H, class: "chart", preserveAspectRatio: "none", role: "img" });
-    for (const frac of [0.5, 1]) {
-      const y = H - pad - (H - pad - 8) * frac;
-      chart.append(svg("line", { x1: 0, x2: W, y1: y, y2: y, class: "grid-line" }));
-    }
+    const total = cols.reduce((a, c) => a + c.ok + c.bad, 0);
+    const chart = h("div", { class: "chart", role: "img", "aria-label": "最近 " + days + " 天共调用 " + total + " 次" },
+      h("div", { class: "chart-line top" }), h("div", { class: "chart-line mid" }), h("div", { class: "chart-line base" }));
+    // 日期写几个：电脑上最多 16 个，手机上 6 个左右，免得挤在一起
+    const narrow = window.innerWidth <= 760;
+    const every = cols.length <= (narrow ? 7 : 16) ? 1 : Math.ceil(cols.length / (narrow ? 6 : 12));
     cols.forEach((c, i) => {
-      const x = 10 + i * bw + bw * 0.18, w = bw * 0.64;
-      const okH = (H - pad - 8) * (c.ok / max), badH = (H - pad - 8) * (c.bad / max);
-      const title = svg("title", {}, dayLabel(c.day) + "：成功 " + c.ok + "，失败 " + c.bad);
-      if (c.ok) chart.append(svg("rect", { x, y: H - pad - okH, width: w, height: okH, rx: 2, class: "bar" }, title));
-      if (c.bad) chart.append(svg("rect", { x, y: H - pad - okH - badH, width: w, height: badH, rx: 2, class: "bar-bad" }, title.cloneNode(true)));
-      if (cols.length <= 16 || i % Math.ceil(cols.length / 12) === 0) {
-        chart.append(svg("text", { x: x + w / 2, y: H - 6, "text-anchor": "middle", class: "axis" }, dayLabel(c.day)));
+      const sum = c.ok + c.bad;
+      const stack = h("div", { class: "stack" });
+      if (sum) {
+        const bar = h("div", { class: "bar" });
+        bar.style.height = (sum / max) * 100 + "%";
+        if (c.bad) { const bad = h("i", { class: "bad" }); bad.style.height = (c.bad / sum) * 100 + "%"; bar.append(bad); }
+        if (c.ok) bar.append(h("i", { class: "ok" }));
+        stack.append(bar);
       }
+      chart.append(h("div", { class: "col", title: dayLabel(c.day) + "：成功 " + c.ok + "，失败 " + c.bad },
+        stack, h("span", { class: "axis" }, i % every === 0 ? dayLabel(c.day) : "")));
     });
     return chart;
   }
@@ -474,17 +501,17 @@
   }
 
   async function addAccountDialog() {
-    const tabs = h("div", { class: "segmented" });
+    const tabs = h("div", { class: "seg-control", role: "tablist" });
     const paste = pastePane();
     const oauth = oauthPane();
     let mode = "paste";
     const panes = { paste, oauth };
     const body = h("div", {}, tabs, paste.el, oauth.el);
     [["paste", "粘贴凭证"], ["oauth", "OAuth 登录"]].forEach(([key, text]) => {
-      const b = h("button", { type: "button", class: key === mode ? "on" : "" }, text);
+      const b = h("button", { type: "button", role: "tab", "aria-selected": key === mode ? "true" : "false" }, text);
       b.addEventListener("click", () => {
         mode = key;
-        [...tabs.children].forEach((x) => x.classList.toggle("on", x === b));
+        [...tabs.children].forEach((x) => x.setAttribute("aria-selected", x === b ? "true" : "false"));
         paste.el.classList.toggle("hidden", key !== "paste");
         oauth.el.classList.toggle("hidden", key !== "oauth");
       });
