@@ -8,6 +8,7 @@ from typing import Any, AsyncIterator
 
 from .pool import AccountPool
 from .protocol.answer import AnswerAssembler, Event
+from .protocol.document import ConversationDocument
 from .upstream.errors import UpstreamError
 from .upstream.payload import Attachment, OutgoingMessage, conversation_payload
 
@@ -25,6 +26,7 @@ class ChatRequest:
     temporary: bool = False
     effort: str = ""
     reasoning: bool = False
+    regenerate: bool = False   # 重新回答：parent_message_id 是要重答的那条回答，往上找到它的提问，在提问前面那条消息下面重新问
 
 
 @dataclass
@@ -60,6 +62,11 @@ async def run_chat(pool: AccountPool, req: ChatRequest, outcome: ChatOutcome | N
         try:
             client = await pool.client(account)
             parent = req.parent_message_id
+            if req.regenerate and req.conversation_id and parent:
+                doc = ConversationDocument(await client.get_conversation(req.conversation_id))
+                parent = doc.question_parent(parent)
+                if not parent:
+                    raise UpstreamError("bad_request", "找不到要重新回答的那句提问")
             if req.conversation_id and not parent:
                 doc = await client.get_conversation(req.conversation_id)
                 parent = str(doc.get("current_node") or "")
@@ -77,6 +84,8 @@ async def run_chat(pool: AccountPool, req: ChatRequest, outcome: ChatOutcome | N
                         if event.kind == "conversation":
                             outcome.conversation_id = event.data["conversation_id"]
                             event.data["account"] = account_id
+                            if parent:
+                                event.data["parent"] = parent   # 这一问接在哪条消息下面（重新回答时调用方要用它接回回答）
                         elif event.kind == "text":
                             emitted = True
                             outcome.out_chars += len(event.data["delta"]) - event.data["back"]

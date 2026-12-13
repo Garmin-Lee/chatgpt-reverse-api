@@ -38,6 +38,7 @@ _DIGITS = re.compile(r"(\d+)")
 _SEARCHED = re.compile(r"^(已搜索|searched)\s*\d+\s*(个网站|sites?)$", re.I)
 _CITE_TAG = re.compile(r"<Cite\b[^>]*?refs=\{\[([^\]]*)\]\}", re.S)
 _CITE_REF = re.compile(r"[\"'](turn\d+[a-z_]+\d+)[\"']")
+_REF_PARTS = re.compile(r"^turn(\d+)([a-z_]+?)(\d+)$")
 _ASYNC_IMAGE = re.compile(r"AsyncImage\s*,\s*\{")
 _RESOLUTION = re.compile(r'"__resolutionId"\s*:\s*(?:__dilConstants\[\s*"(\d+)"\s*\]|"([^"]{1,80})")')
 
@@ -112,6 +113,16 @@ class ConversationDocument:
 
     def _is_user(self, node: str) -> bool:
         return kind_of(self.message(node)) == Kind.USER
+
+    def question_parent(self, node: str) -> str:
+        """重新回答用：从一条回答往上找到它回答的那句提问，返回提问前面的那条消息（找不到给空）。"""
+        seen: set[str] = set()
+        while node and node in self.mapping and node not in seen:
+            seen.add(node)
+            if self._is_user(node):
+                return self.parent(node)
+            node = self.parent(node)
+        return ""
 
     # ---- 接回回答 ----
 
@@ -347,14 +358,21 @@ def _sources(meta: dict[str, Any], seen: set[str]) -> list[dict[str, str]]:
     return out
 
 
-def citations_of(msg: dict[str, Any], text: str) -> dict[str, dict[str, str]]:
-    """正文里 <Cite refs={["turn3search0", …]}/> 用到的来源：编号 → {url, title, site}。"""
-    wanted: set[str] = set()
+def citations_of(msg: dict[str, Any], text: str) -> dict[str, Any]:
+    """正文里 <Cite refs={["turn3search0", …]}/> 用到的来源：编号 → {url, title, site[, date]}（date 是发布时间，秒）。
+
+    正文里 turn 后面的数字现在是这一轮的编号（如 turn386948search1），来源列表里记的却是 turn_index 0、1……（2026-12-13 发现的）：
+    先按原样对，对不上的，把正文里出现的轮次编号按大小排好、和来源里的 turn_index 按大小一一对应；来源里只有一轮时全都对到它。
+    """
+    wanted: list[str] = []
     for tag in _CITE_TAG.finditer(text):
-        wanted.update(_CITE_REF.findall(tag.group(1)))
-    found: dict[str, dict[str, str]] = {}
+        for key in _CITE_REF.findall(tag.group(1)):
+            if key not in wanted:
+                wanted.append(key)
+    found: dict[str, Any] = {}
     if not wanted:
         return found
+    entries: dict[tuple[int, str, int], tuple[dict[str, Any], dict[str, Any]]] = {}
     for group in metadata_of(msg).get("search_result_groups") or []:
         if not isinstance(group, dict):
             continue
@@ -364,14 +382,44 @@ def citations_of(msg: dict[str, Any], text: str) -> dict[str, dict[str, str]]:
             ref = entry.get("ref_id") or {}
             if not isinstance(ref, dict):
                 continue
-            key = "turn%s%s%s" % (ref.get("turn_index"), ref.get("ref_type"), ref.get("ref_index"))
-            url = str(entry.get("url") or "")
-            if key in wanted and key not in found and _good_url(url):
-                found[key] = {
-                    "url": url,
-                    "title": str(entry.get("title") or "")[:200],
-                    "site": str(entry.get("attribution") or group.get("domain") or "")[:100],
-                }
+            try:
+                key = (int(ref.get("turn_index")), str(ref.get("ref_type") or ""), int(ref.get("ref_index")))
+            except (TypeError, ValueError):
+                continue
+            entries.setdefault(key, (entry, group))
+    if not entries:
+        return found
+    turns = sorted({k[0] for k in entries})
+    parsed = {}
+    for key in wanted:
+        m = _REF_PARTS.match(key)
+        if m:
+            parsed[key] = (int(m.group(1)), m.group(2), int(m.group(3)))
+    unknown = sorted({p[0] for p in parsed.values() if p[0] not in turns})
+    free = [t for t in turns if t not in {p[0] for p in parsed.values()}]
+    if len(turns) == 1:
+        remap = {t: turns[0] for t in unknown}
+    elif len(unknown) == len(free):
+        remap = dict(zip(unknown, free))
+    else:
+        remap = {}
+    for key, (turn, kind, index) in parsed.items():
+        hit = entries.get((turn, kind, index)) or entries.get((remap.get(turn, -1), kind, index))
+        if not hit:
+            continue
+        entry, group = hit
+        url = str(entry.get("url") or "")
+        if not _good_url(url):
+            continue
+        item: dict[str, Any] = {
+            "url": url,
+            "title": str(entry.get("title") or "")[:200],
+            "site": str(entry.get("attribution") or group.get("domain") or "")[:100],
+        }
+        date = entry.get("pub_date")
+        if isinstance(date, (int, float)) and 0 < date < 1e11:
+            item["date"] = int(date)
+        found[key] = item
     return found
 
 

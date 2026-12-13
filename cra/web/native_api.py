@@ -102,6 +102,7 @@ async def chat(request: Request, caller: Caller = Depends(require_key)):
         temporary=bool(body.get("temporary")),
         effort=str(body.get("effort") or ""),
         reasoning=bool(body.get("reasoning")),
+        regenerate=bool(body.get("regenerate")) and bool(conversation_id and parent),
     )
     log = CallLog(request, caller, "api.chat", model=model, stream=True, in_chars=len(text))
     outcome = ChatOutcome()

@@ -363,3 +363,34 @@ def test_sandbox_message():
     doc = ConversationDocument(raw)
     assert doc.sandbox_message("/mnt/data/表.csv") == "a"
     assert doc.sandbox_message("/mnt/data/别的.csv") == ""
+
+
+def test_citations_turn_numbers_and_dates():
+    """正文里的 turn 编号是这一轮的编号（turn386948search1），来源列表里是 turn_index 0：按序号对上，带发布日期（2026-12-13）。"""
+    meta = {"search_result_groups": [{"domain": "moe.gov.cn", "entries": [
+        {"url": "https://moe.gov.cn/a", "title": "教育部", "attribution": "moe.gov.cn", "pub_date": 1790208000.0,
+         "ref_id": {"turn_index": 0, "ref_type": "search", "ref_index": 1}},
+        {"url": "https://yz.chsi.com.cn/", "title": "研招网", "attribution": "yz.chsi.com.cn", "pub_date": None,
+         "ref_id": {"turn_index": 0, "ref_type": "search", "ref_index": 0}},
+    ]}]}
+    from cra.protocol.document import citations_of
+    msg = message("a", parts=["x"], metadata=meta)
+    text = '考试时间。<Cite refs={["turn386948search1","turn386948search0","turn386948search9"]}/>'
+    got = citations_of(msg, text)
+    assert list(got) == ["turn386948search1", "turn386948search0"]
+    assert got["turn386948search1"] == {"url": "https://moe.gov.cn/a", "title": "教育部", "site": "moe.gov.cn", "date": 1790208000}
+    assert "date" not in got["turn386948search0"]
+    # 原样对得上的照旧
+    assert list(citations_of(msg, '<Cite refs={["turn0search0"]}/>')) == ["turn0search0"]
+
+
+def test_question_parent():
+    chain = [("root", None), ("q1", message("q1", "user", parts=["问一"], create_time=1)),
+             ("a1", message("a1", parts=["答一"], end_turn=True, create_time=2)),
+             ("q2", message("q2", "user", parts=["问二"], create_time=3)),
+             ("t2", message("t2", parts=["想"], create_time=4)),
+             ("a2", message("a2", parts=["答二"], end_turn=True, create_time=5))]
+    doc = ConversationDocument(build_document(chain))
+    assert doc.question_parent("a2") == "a1"
+    assert doc.question_parent("a1") == "root"
+    assert doc.question_parent("nope") == ""

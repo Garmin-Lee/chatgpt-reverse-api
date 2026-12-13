@@ -331,3 +331,27 @@ def test_native_sandbox_download(harness):
         assert harness.client.get(url, headers=bearer(key), params={"account": account["id"], "path": bad}).status_code == 400
     r = harness.client.get(url, headers=bearer(key), params={"account": account["id"], "path": "/mnt/data/%E8%A1%A8.csv", "message_id": "zz"})
     assert r.status_code == 400
+
+
+def test_native_regenerate(harness):
+    """重新回答：传要重答的那条回答，接在它的提问前面那条消息下面重新问（2026-12-13）。"""
+    account = harness.add_account()
+    key = harness.api_key()
+    from samples import build_document, message
+    chain = [("root", None), ("00000000-0000-4000-8000-0000000000b1", message("00000000-0000-4000-8000-0000000000b1", "user", parts=["问一"], create_time=1)),
+             ("00000000-0000-4000-8000-0000000000a1", message("00000000-0000-4000-8000-0000000000a1", parts=["答一"], end_turn=True, create_time=2)),
+             ("00000000-0000-4000-8000-0000000000b2", message("00000000-0000-4000-8000-0000000000b2", "user", parts=["问二"], create_time=3)),
+             ("00000000-0000-4000-8000-0000000000a2", message("00000000-0000-4000-8000-0000000000a2", parts=["答二"], end_turn=True, create_time=4))]
+    harness.upstream.conversations[CID] = build_document(chain)
+    with harness.client.stream("POST", "/api/chat", headers=bearer(key),
+                               json={"text": "问二", "conversation_id": CID, "parent_message_id": "00000000-0000-4000-8000-0000000000a2", "account": account["id"], "regenerate": True}) as r:
+        body = r.read().decode()
+    assert harness.upstream.payloads, body
+    _, payload = harness.upstream.payloads[-1]
+    assert payload["parent_message_id"] == "00000000-0000-4000-8000-0000000000a1"
+    assert '"parent": "00000000-0000-4000-8000-0000000000a1"' in body or '"parent":"00000000-0000-4000-8000-0000000000a1"' in body
+    # 不带 regenerate 照旧接在 a2 后面
+    with harness.client.stream("POST", "/api/chat", headers=bearer(key),
+                               json={"text": "再问", "conversation_id": CID, "parent_message_id": "00000000-0000-4000-8000-0000000000a2", "account": account["id"]}) as r:
+        r.read()
+    assert harness.upstream.payloads[-1][1]["parent_message_id"] == "00000000-0000-4000-8000-0000000000a2"
