@@ -304,3 +304,30 @@ def test_usable_accounts_hide_tokens(harness):
 def test_healthz(harness):
     harness.add_account()
     assert harness.client.get("/healthz").json()["usable_accounts"] == 1
+
+
+def test_native_sandbox_download(harness):
+    account = harness.add_account()
+    key = harness.api_key()
+    harness.upstream.conversations[CID] = {
+        "title": "标题", "current_node": "a",
+        "mapping": {
+            "q": {"id": "q", "parent": None, "children": ["a"],
+                  "message": message("q", "user", parts=["做个文件"], status="finished_successfully", create_time=1)},
+            "a": {"id": "a", "parent": "q", "children": [],
+                  "message": message("a", parts=["[下载](sandbox:/mnt/data/%E8%A1%A8.csv)"], status="finished_successfully",
+                                     end_turn=True, create_time=2)},
+        },
+    }
+    harness.upstream.sandbox[(CID, "a", "/mnt/data/表.csv")] = (b"x,y\n1,2\n", "text/csv", "表.csv")
+    url = "/api/conversations/%s/sandbox" % CID
+    r = harness.client.get(url, headers=bearer(key), params={"account": account["id"], "path": "/mnt/data/%E8%A1%A8.csv"})
+    assert r.status_code == 200, r.text
+    assert r.content == b"x,y\n1,2\n" and r.headers["content-type"].startswith("text/csv")
+    assert "filename*=UTF-8''%E8%A1%A8.csv" in r.headers["content-disposition"]
+    r = harness.client.get(url, headers=bearer(key), params={"account": account["id"], "path": "/mnt/data/别的.csv"})
+    assert r.status_code == 404
+    for bad in ["/etc/passwd", "/mnt/data/../x", "mnt/data/a"]:
+        assert harness.client.get(url, headers=bearer(key), params={"account": account["id"], "path": bad}).status_code == 400
+    r = harness.client.get(url, headers=bearer(key), params={"account": account["id"], "path": "/mnt/data/%E8%A1%A8.csv", "message_id": "zz"})
+    assert r.status_code == 400

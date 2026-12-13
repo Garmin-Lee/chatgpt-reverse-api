@@ -16,7 +16,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from typing import Any, AsyncIterator
-from urllib.parse import urljoin, urlparse
+from urllib.parse import quote, urljoin, urlparse
 
 from curl_cffi.requests import AsyncSession, RequestsError
 
@@ -329,6 +329,26 @@ class ChatGPTClient:
                 break
         if not url:
             raise UpstreamError("gone", "ChatGPT 上找不到这个文件了")
+        return await self._fetch_file(url)
+
+    async def download_sandbox(self, conversation_id: str, message_id: str, path: str) -> tuple[bytes, str, str]:
+        """代码解释器生成的文件（回答正文里的 sandbox:/mnt/data/… 链接）。message_id 是写着这个链接的那条回答。"""
+        api = "/backend-api/conversation/%s/interpreter/download?message_id=%s&sandbox_path=%s" % (
+            conversation_id, quote(message_id, safe=""), quote(path, safe="/"))
+        try:
+            info = await self._json("GET", api, headers={"Accept": "application/json"}, where="取文件的下载地址",
+                                    route="/backend-api/conversation/{conversation_id}/interpreter/download")
+        except UpstreamError as exc:
+            if exc.code in ("not_found", "forbidden", "gone", "bad_request"):
+                raise UpstreamError("gone", "ChatGPT 上找不到这个文件了", status=404) from exc
+            raise
+        url = str(info.get("download_url") or "")
+        if not url:
+            raise UpstreamError("gone", "文件已经不在了（代码解释器的文件过一段时间会清掉）", status=404)
+        data, mime = await self._fetch_file(url)
+        return data, mime, str(info.get("file_name") or "")[:200]
+
+    async def _fetch_file(self, url: str) -> tuple[bytes, str]:
         if same_origin(url):
             resp = await self._call("GET", urljoin(BASE + "/", url), timeout=120, where="下载文件")
         else:

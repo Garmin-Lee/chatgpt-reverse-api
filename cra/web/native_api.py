@@ -8,7 +8,7 @@ import base64
 import binascii
 import re
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response, StreamingResponse
@@ -35,6 +35,7 @@ from .common import (
 router = APIRouter(prefix="/api")
 CONVERSATION_ID = re.compile(r"^[A-Za-z0-9-]{8,80}$")
 FILE_ID = re.compile(r"^file[-_][A-Za-z0-9]{8,64}$")
+SANDBOX_PATH = re.compile(r"^/mnt/data/[^\x00-\x1f\\]{1,300}$")
 ACCOUNT_ID = re.compile(r"^acc_[0-9a-f]{12}$")
 DOMAIN = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
 MAX_TEXT = 100_000
@@ -185,6 +186,33 @@ async def conversation_delete(request: Request, conversation_id: str, account: s
     except UpstreamError as exc:
         return upstream_response(exc)
     return {"ok": True}
+
+
+@router.get("/conversations/{conversation_id}/sandbox")
+async def conversation_sandbox(request: Request, conversation_id: str, account: str = "", path: str = "", message_id: str = "",
+                               caller: Caller = Depends(require_key)):
+    """代码解释器生成的文件：path 是回答正文里 sandbox: 后面那一段（/mnt/data/…），
+    message_id 是写着这个链接的回答（不传就在会话里找）。"""
+    _conversation_id(conversation_id)
+    account_id = _account_id(account, required=True)
+    if not SANDBOX_PATH.match(path) or "/../" in path or path.endswith("/.."):
+        raise ApiError(400, "bad_path", "只能取 /mnt/data 下面的文件")
+    if message_id and not CONVERSATION_ID.match(message_id):
+        raise ApiError(400, "bad_message_id", "message_id 不对")
+    try:
+        _, client = await _client_for(request, account_id)
+        if not message_id:
+            message_id = ConversationDocument(await client.get_conversation(conversation_id)).sandbox_message(path)
+            if not message_id:
+                raise ApiError(404, "not_found", "会话里没有这个文件")
+        data, mime, name = await client.download_sandbox(conversation_id, message_id, unquote(path))
+    except UpstreamError as exc:
+        return upstream_response(exc)
+    name = re.sub(r"[\x00-\x1f\\/\"]", "_", name or unquote(path).rsplit("/", 1)[-1])[:200] or "file"
+    return Response(content=data, media_type=mime or "application/octet-stream", headers={
+        "Cache-Control": "private, max-age=3600",
+        "Content-Disposition": "attachment; filename*=UTF-8''" + quote(name, safe=""),
+    })
 
 
 # ---- 文件 ----

@@ -333,3 +333,33 @@ def test_error_mapping():
     assert from_response(404, "").http_status == 404
     assert from_response(500, "oops").code == "upstream"
     assert from_response(418, "teapot").code == "bad_request"
+
+
+def test_image_gen_and_container_exec_steps():
+    from cra.protocol.messages import tool_name
+    call = message("g", ctype="code", text="{}", recipient="t2uay3k.sj1i4kz", status="finished_successfully",
+                   metadata={"image_gen_estimated_duration_ms": 30000})
+    assert tool_name(call) == "image_gen"
+    pic = {"content_type": "image_asset_pointer", "asset_pointer": "sediment://file_00000000a2308209a178b009e84024de",
+           "width": 1024, "height": 1536, "metadata": {"generation": {"gen_id": "x"}}}
+    out = message("go", "tool", ctype="multimodal_text", parts=[pic], name="t2uay3k.sj1i4kz", status="finished_successfully",
+                  metadata={"image_gen_title": "信息图"})
+    code = message("c", ctype="code", text="ls /mnt/data", recipient="container.exec", status="finished_successfully")
+    run = message("o", "tool", ctype="execution_output", text="a.png", name="container.exec", status="finished_successfully")
+    steps = steps_of([call, out, code, run])
+    assert steps["visible"][0] == {"type": "image_gen", "title": "信息图",
+                                   "images": [{"file_id": "file_00000000a2308209a178b009e84024de", "width": 1024, "height": 1536}]}
+    assert steps["visible"][1]["type"] == "python" and steps["visible"][1]["code"] == "ls /mnt/data" and steps["visible"][1]["output"] == "a.png"
+    # 用户自己发的照片不算生成的图片
+    user_pic = message("u", "user", ctype="multimodal_text", parts=[pic], status="finished_successfully")
+    assert steps_of([user_pic])["visible"] == []
+
+
+def test_sandbox_message():
+    raw = build_document([
+        ("q", message("q", "user", parts=["做个文件"], status="finished_successfully", create_time=1)),
+        ("a", message("a", parts=["[下载](sandbox:/mnt/data/表.csv)"], status="finished_successfully", end_turn=True, create_time=2)),
+    ])
+    doc = ConversationDocument(raw)
+    assert doc.sandbox_message("/mnt/data/表.csv") == "a"
+    assert doc.sandbox_message("/mnt/data/别的.csv") == ""

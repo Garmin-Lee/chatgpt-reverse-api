@@ -83,7 +83,20 @@ def kind_of(msg: dict[str, Any]) -> Kind:
     return Kind.OTHER
 
 
+# 生成图片的工具：网页版给它起了个打乱的名字（recipient / author.name 是 t2uay3k.sj1i4kz），元数据里带 image_gen_* 字段
+IMAGE_GEN_TOOLS = {"t2uay3k.sj1i4kz", "image_gen", "image_gen.text2im", "dalle.text2im"}
+
+
+def is_image_gen(msg: dict[str, Any]) -> bool:
+    if any(str(k).startswith("image_gen") for k in metadata_of(msg)):
+        return True
+    name = recipient_of(msg) if role_of(msg) == "assistant" else author_name(msg)
+    return name in IMAGE_GEN_TOOLS
+
+
 def tool_name(msg: dict[str, Any]) -> str:
+    if is_image_gen(msg):
+        return "image_gen"
     to = recipient_of(msg)
     if to != "all":
         return to

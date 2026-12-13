@@ -5,6 +5,7 @@
   - turn_after：找到某一轮提问后面的回答，判断答完没有（用来接回被打断的回答）
   - steps：一轮里的思考和工具步骤（思考了几秒、思考摘要、开场白、联网搜索、Python）
   - extras：当前这一支上每条回答的配图（AsyncImage）、引用来源（Cite）
+  - sandbox_message：正文里写着 sandbox:/mnt/data/… 链接的那条回答（下载代码解释器生成的文件要用它的编号）
 """
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ from .messages import (
     content_type_of,
     ends_turn,
     is_hidden,
+    is_image_gen,
     kind_of,
     metadata_of,
     recipient_of,
@@ -29,6 +31,7 @@ from .text import clean_text
 
 MAX_STEPS = 40
 MAX_STEP_IMAGES = 8
+CODE_TOOLS = ("python", "container.exec")   # 代码解释器：旧的叫 python，新的叫 container.exec
 IMAGE_HOST = "https://images.openai.com/"
 _FILE_REF = re.compile(r"^file[-_][A-Za-z0-9]{8,64}$")
 _DIGITS = re.compile(r"(\d+)")
@@ -173,6 +176,14 @@ class ConversationDocument:
             node = nxt
         return nodes
 
+    # ---- 代码解释器生成的文件 ----
+
+    def sandbox_message(self, path: str) -> str:
+        """正文里有 sandbox:<path> 的回答（有几条取最新的）。"""
+        needle = "sandbox:" + path
+        found = [n for n in self.mapping if role_of(self.message(n)) == "assistant" and needle in text_of(self.message(n))]
+        return self._latest(found) if found else ""
+
     # ---- 配图、引用、步骤 ----
 
     def extras(self, with_steps: bool = False) -> list[dict[str, Any]]:
@@ -226,6 +237,7 @@ def steps_of(messages: list[dict[str, Any]]) -> dict[str, Any]:
       {"type": "thought", "title", "text"}                          思考摘要
       {"type": "search", "count", "sources": [{"url","title","site"}]}  联网搜索
       {"type": "python", "code", "output", "images": [{"file_id","width","height"}], "failed"}
+      {"type": "image_gen", "title", "images": [{"file_id","width","height"}]}   生成的图片（一直放在看得见的那一组）
     """
     seconds = 0
     reasoning: list[dict[str, Any]] = []
@@ -257,7 +269,11 @@ def steps_of(messages: list[dict[str, Any]]) -> dict[str, Any]:
             text = clean_text(text_of(msg)).strip()
             if text:
                 push(reasoning, {"type": "preamble", "text": text[:1000]})
-        elif role == "assistant" and ctype == "code" and recipient_of(msg) == "python":
+        elif role == "tool" and ctype == "multimodal_text" and is_image_gen(msg):
+            images = _asset_images(msg)
+            if images:
+                push(visible, {"type": "image_gen", "title": str(meta.get("image_gen_title") or "")[:120], "images": images})
+        elif role == "assistant" and ctype == "code" and recipient_of(msg) in CODE_TOOLS:
             code = str((msg.get("content") or {}).get("text") or "")
             open_code = push(target, {"type": "python", "code": code[:8000], "output": "", "images": [], "failed": False})
         elif role == "tool" and ctype == "execution_output":
@@ -272,6 +288,18 @@ def steps_of(messages: list[dict[str, Any]]) -> dict[str, Any]:
         # 只有一句“已搜索 n 个网站”的思考摘要和搜索那一步重复了
         reasoning = [s for s in reasoning if not (s["type"] == "thought" and not s["text"] and _SEARCHED.match(s["title"]))]
     return {"seconds": seconds, "reasoning": reasoning, "visible": visible}
+
+
+def _asset_images(msg: dict[str, Any]) -> list[dict[str, Any]]:
+    """消息里的图片指针（sediment://file_… / file-service://file-…）。"""
+    out: list[dict[str, Any]] = []
+    for part in (msg.get("content") or {}).get("parts") or []:
+        if not isinstance(part, dict) or part.get("content_type") != "image_asset_pointer" or len(out) >= MAX_STEP_IMAGES:
+            continue
+        ref = str(part.get("asset_pointer") or "").split("://")[-1]
+        if _FILE_REF.match(ref):
+            out.append({"file_id": ref, "width": _int(part.get("width")), "height": _int(part.get("height"))})
+    return out
 
 
 def _fill_python(step: dict[str, Any], msg: dict[str, Any]) -> None:

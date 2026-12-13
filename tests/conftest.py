@@ -26,6 +26,7 @@ class FakeUpstream:
     scripts: list[Script] = field(default_factory=list)
     conversations: dict[str, dict[str, Any]] = field(default_factory=dict)
     files: dict[str, tuple[bytes, str]] = field(default_factory=dict)
+    sandbox: dict[tuple[str, str, str], tuple[bytes, str, str]] = field(default_factory=dict)
     payloads: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     hidden: list[str] = field(default_factory=list)
     clients: list["FakeClient"] = field(default_factory=list)
@@ -74,6 +75,12 @@ class FakeClient:
         if file_id not in self.upstream.files:
             raise UpstreamError("not_found", "没有这个文件", status=404)
         return self.upstream.files[file_id]
+
+    async def download_sandbox(self, conversation_id: str, message_id: str, path: str) -> tuple[bytes, str, str]:
+        hit = self.upstream.sandbox.get((conversation_id, message_id, path))
+        if hit is None:
+            raise UpstreamError("gone", "文件已经不在了", status=404)
+        return hit
 
     async def fetch_public(self, url: str, *, accept: str = "image/*", limit: int = 0) -> tuple[bytes, str]:
         return b"\x89PNG\r\n\x1a\nfake", "image/png"
