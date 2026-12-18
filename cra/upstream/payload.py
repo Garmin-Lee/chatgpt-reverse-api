@@ -91,6 +91,7 @@ def conversation_payload(
     parent_message_id: str = "",
     temporary: bool = False,
     effort: str = "",
+    service_tier: str = "",
     timezone_name: str = "Asia/Shanghai",
 ) -> dict[str, Any]:
     offset, _ = timezone_info(timezone_name)
@@ -128,4 +129,6 @@ def conversation_payload(
     level = normalize_effort(effort)
     if level:
         payload["thinking_effort"] = level
+    if service_tier in ("fast", "ultrafast"):     # 网页滑杆上的闪电（快速，用量更高）
+        payload["service_tier"] = service_tier
     return payload

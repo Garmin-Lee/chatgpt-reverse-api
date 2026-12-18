@@ -36,8 +36,10 @@ class Context:
     responses: Any = None   # ResponseManager：Responses 接口正在跑、刚答完的回答
 
 
-AUTO = {"slug": "auto", "title": "Auto", "short": "由账号自动选择", "efforts": [], "labels": {}, "default_effort": "",
-        "options": [{"model": "auto", "effort": "", "label": "Auto"}], "legacy": False, "retires": "", "priority": -1}
+# 账号的目录里没有“默认”那一项时补一个：model=auto 由 ChatGPT 自己挑，和网页“默认 · 即时”一样
+AUTO = {"slug": "auto", "title": "默认", "short": "默认", "efforts": [], "labels": {}, "default_effort": "",
+        "options": [{"model": "auto", "effort": "", "label": "即时", "caption": "默认"}], "legacy": False, "retires": "",
+        "priority": -1, "range": True}
 
 
 async def model_catalog(ctx: Context) -> dict[str, Any]:
@@ -61,12 +63,16 @@ async def _catalog(ctx: Context) -> dict[str, Any]:
             async with slots, asyncio.timeout(12):
                 client = await ctx.pool.client(account)
                 found = await client.models()
-                return found if isinstance(found, dict) else {"models": [_plain(m) for m in found]}
+                if isinstance(found, dict):
+                    return found
+                plain = [_plain(m) for m in found]
+                return {"models": plain, "slugs": {m["slug"]: m["efforts"] for m in plain}}
         except (UpstreamError, TimeoutError):
             return {}
 
     merged = catalogs.merge([c for c in await asyncio.gather(*(fetch(a) for a in accounts)) if c])
-    merged["models"] = [AUTO, *(m for m in merged["models"] if m["slug"] != "auto")]
+    if not any(m["slug"] == "auto" and m.get("range") for m in merged["models"]):
+        merged["models"] = [AUTO, *(m for m in merged["models"] if m["slug"] != "auto")]
     if len(merged["models"]) > 1:
         ctx.catalog_accounts = ids
         ctx.models_cache = (time.time(), merged)
@@ -79,20 +85,25 @@ def _plain(item: dict[str, Any]) -> dict[str, Any]:
     slug, title = str(item["slug"]), str(item.get("title") or item["slug"])
     efforts = list(item.get("efforts") or [])
     labels = {e: (item.get("labels") or {}).get(e) or catalogs.EFFORT_NAMES.get(e, e) for e in efforts}
-    options = [{"model": slug, "effort": e, "label": labels[e]} for e in efforts] or [{"model": slug, "effort": "", "label": "默认"}]
-    return {"slug": slug, "title": title, "short": catalogs.short_title(title), "efforts": efforts, "labels": labels,
-            "default_effort": "", "options": options, "legacy": bool(item.get("legacy")), "retires": "", "priority": 0}
+    short = catalogs.short_title(title)
+    options = [{"model": slug, "effort": e, "label": labels[e], "caption": short} for e in efforts] \
+        or [{"model": slug, "effort": "", "label": "默认", "caption": short}]
+    return {"slug": slug, "title": title, "short": short, "efforts": efforts, "labels": labels,
+            "default_effort": "", "options": options, "legacy": bool(item.get("legacy")), "retires": "", "priority": 0,
+            "range": False}
 
 
-def model_choice(ctx: Context, model: Any = None, effort: str = "") -> tuple[str, str]:
-    """请求里的模型和档位；没写或写 default 用后台保存的。档位换成网页版的名字，并调到这个模型有的档位上。"""
+def model_choice(ctx: Context, model: Any = None, effort: str = "", tier: Any = "") -> tuple[str, str, str]:
+    """请求里的（模型、档位、速度）；没写或写 default 用后台保存的。档位换成网页版的名字；写的是选择器一项的编号时
+    换成这一项滑杆上那一档的模型，其余的把档位调到这个模型有的档位上（见 models.resolve）；速度只在这一档支持时才用。"""
     if model and model != "default":
-        chosen, level = str(model), effort
+        chosen, level, speed = str(model), effort, tier
     else:
         saved = json.loads(ctx.store.setting("model_choice", '["auto", ""]'))
-        chosen, level = saved[0], effort or saved[1]
-    level = catalogs.normalize_effort(level)
-    return chosen, catalogs.fit_effort(ctx.models_cache[1] or {}, chosen, level)
+        chosen, level, speed = saved[0], effort or saved[1], tier or (saved[2] if len(saved) > 2 else "")
+    catalog = ctx.models_cache[1] or {}
+    chosen, level = catalogs.resolve(catalog, chosen, catalogs.normalize_effort(level))
+    return chosen, level, catalogs.fit_tier(catalog, chosen, level, speed)
 
 
 class ApiError(Exception):

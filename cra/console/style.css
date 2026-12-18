@@ -112,6 +112,12 @@ dialog:focus, dialog:focus-visible { outline: 0; }
 .picker-head { display: grid; grid-template-columns: 32px 1fr 32px; align-items: center; min-height: 51px; text-align: center; }
 .picker-icon { display: grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: 8px; padding: 0; background: none; color: #8f8f8f; cursor: pointer; }
 .picker-icon:hover:not(:disabled), .picker-icon.on { background: rgb(0 0 0 / .05); color: var(--ink); }
+.picker-side { display: grid; place-items: center; width: 32px; height: 32px; }
+.picker-icon.tier { width: 32px; height: 32px; border-radius: 10px; background: rgb(0 0 0 / .05); color: var(--ink); }
+.picker-icon.tier.on { background: #0285ff; color: #fff; }
+.picker.home .picker-head { min-height: 36px; }
+.picker.home .picker-model { color: var(--ink); font-size: 13px; font-weight: 500; }
+.picker-level { margin-left: 4px; color: #8f8f8f; font-weight: 400; }
 .picker-icon:disabled { cursor: default; opacity: .5; }
 .picker-value { display: grid; justify-items: center; min-width: 0; }
 .picker-value strong { font-size: 16px; line-height: 23px; font-weight: 500; color: #004f99; }

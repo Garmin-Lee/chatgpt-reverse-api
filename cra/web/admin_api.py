@@ -451,7 +451,7 @@ async def settings_view(request: Request):
     ctx = ctx_of(request)
     s = ctx.settings
     return {
-        "model_choice": model_choice(ctx),
+        "model_choice": [v for i, v in enumerate(model_choice(ctx)) if i < 2 or v],
         "default_proxy": _public_proxy_ref(ctx.store.setting("default_proxy", "")),
         "env_proxy": mask_proxy(s.default_proxy),
         "impersonate": s.impersonate,
@@ -470,11 +470,15 @@ async def settings_update(request: Request):
     body = await read_json(request)
     if "model_choice" in body:
         choice = body["model_choice"]
-        if not isinstance(choice, list) or len(choice) != 2 or not all(isinstance(v, str) for v in choice):
+        if not isinstance(choice, list) or len(choice) not in (2, 3) or not all(isinstance(v, str) for v in choice):
             raise ApiError(400, "bad_model", "请指定模型和档位")
-        if not catalogs.supports(await model_catalog(ctx), choice[0], choice[1]):
+        catalog = await model_catalog(ctx)
+        if not catalogs.supports(catalog, choice[0], choice[1]):
             raise ApiError(400, "bad_model", "当前账号不支持这个模型或档位")
-        ctx.store.set_setting("model_choice", json.dumps(choice))
+        tier = catalogs.normalize_tier(choice[2]) if len(choice) > 2 else ""
+        if tier and catalogs.fit_tier(catalog, choice[0], choice[1], tier) != tier:
+            raise ApiError(400, "bad_model", "这一档不能选快速")
+        ctx.store.set_setting("model_choice", json.dumps([choice[0], choice[1], tier] if tier else choice[:2]))
     if "default_proxy" in body:
         ctx.store.set_setting("default_proxy", _proxy_ref(ctx, body["default_proxy"]))
         for account in ctx.store.accounts():

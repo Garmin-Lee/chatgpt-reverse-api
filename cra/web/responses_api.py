@@ -284,7 +284,8 @@ async def create_response(request: Request, caller: Caller = Depends(require_key
         raise ApiError(400, "bad_request", "后台模式要 store=true")
     ext = body.get("chatgpt") if isinstance(body.get("chatgpt"), dict) else {}
     reasoning = body.get("reasoning") if isinstance(body.get("reasoning"), dict) else {}
-    model, effort = model_choice(ctx, body.get("model"), str(reasoning.get("effort") or body.get("reasoning_effort") or ""))
+    model, effort, tier = model_choice(ctx, body.get("model"), str(reasoning.get("effort") or body.get("reasoning_effort") or ""),
+                                       body.get("service_tier"))
 
     # 接着哪里问：previous_response_id / conversation / chatgpt.conversation_id（不经过这个接口建的网页版会话）
     hint = _account(ext.get("account"))
@@ -344,7 +345,7 @@ async def create_response(request: Request, caller: Caller = Depends(require_key
                              conversation=conversation_record)
     req = ChatRequest(messages=parsed.messages, model=model, fallback_model=ext.get("fallback_model") or body.get("fallback_model") or INSTANT,
                       conversation_id=conversation_id, parent_message_id=parent, account_id=account, temporary=not store_flag,
-                      effort=effort, reasoning=True, regenerate=regenerate, snapshots=True)
+                      effort=effort, service_tier=tier, reasoning=True, regenerate=regenerate, snapshots=True)
     log = CallLog(request, caller, "responses", model=model, stream=stream, in_chars=parsed.chars)
     run = ResponseRun(response=response, key_id=caller.key_id, store=store_flag, background=background, request=req,
                       in_chars=estimate_tokens("".join(m.text for m in parsed.messages)), file_url=_file_url(request),

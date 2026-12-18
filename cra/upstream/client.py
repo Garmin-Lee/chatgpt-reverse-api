@@ -440,16 +440,7 @@ class ChatGPTClient:
                 "checked": int(time.time())}
 
     async def models(self) -> dict[str, Any]:
-        """网页版模型选择器的目录（新、旧两份目录拼起来，和网页一样分组，见 cra/protocol/models.py）。"""
-        found: dict[str, Any] = {}
-        error: UpstreamError | None = None
-        for key, path, route in (
-                ("new", "/backend-api/tpp/models/?iim=false&include_icons=false", "/backend-api/tpp/models/"),
-                ("old", "/backend-api/models?history_and_training_disabled=false", "/backend-api/models")):
-            try:
-                found[key] = await self._json("GET", path, where="模型列表", route=route)
-            except UpstreamError as exc:
-                error = exc
-        if not found and error:
-            raise error
-        return build_catalog(found.get("new"), found.get("old"))
+        """网页版模型选择器的目录：和网页一样只读合并的那份目录（见 cra/protocol/models.py）。"""
+        data = await self._json("GET", "/backend-api/models?iim=false&include_icons=false&is_gizmo=false&merged=true",
+                                where="模型列表", route="/backend-api/models")
+        return build_catalog(data)

@@ -108,12 +108,12 @@ async def chat_completions(request: Request, caller: Caller = Depends(require_ke
     body = await read_json(request)
     messages, in_chars = await convert_messages(body.get("messages"), allow_remote=ctx.settings.allow_remote_images,
                                                 limit=ctx.settings.max_upload_mb * 1024 * 1024)
-    model, effort = model_choice(ctx, body.get("model"), _effort(body))
+    model, effort, tier = model_choice(ctx, body.get("model"), _effort(body), body.get("service_tier"))
     stream = bool(body.get("stream"))
     include_usage = bool((body.get("stream_options") or {}).get("include_usage")) if isinstance(body.get("stream_options"), dict) else False
     want_reasoning = bool(body.get("include_reasoning"))
     req = ChatRequest(messages=messages, model=model, temporary=body.get("store") is not True, effort=effort,
-                      fallback_model=body.get("fallback_model"),
+                      service_tier=tier, fallback_model=body.get("fallback_model"),
                       reasoning=want_reasoning)
     log = CallLog(request, caller, "chat.completions", model=model, stream=stream, in_chars=in_chars)
     outcome = ChatOutcome()
@@ -218,11 +218,11 @@ def _apply(parts: list[str], data: dict[str, Any]) -> None:
 
 @router.get("/v1/models/default")
 async def current_default(request: Request, caller: Caller = Depends(require_key)):
-    model, effort = model_choice(ctx_of(request), request.query_params.get("model"))
+    model, effort, tier = model_choice(ctx_of(request), request.query_params.get("model"))
     if model == ASTRA and (await ctx_of(request).pool.astra_caps())[1]:
         model = SOL if request.query_params.get("fallback_model") == SOL else INSTANT
-        effort = ""
-    return {"model": model, "effort": effort}
+        effort, tier = "", ""
+    return {"model": model, "effort": effort, "service_tier": tier}
 
 
 @router.get("/v1/models")
@@ -233,5 +233,5 @@ async def list_models(request: Request, caller: Caller = Depends(require_key)):
                       "title": m.get("title") or m["slug"], "short_title": m.get("short") or m["slug"],
                       "thinking_efforts": m["efforts"], "effort_labels": m.get("labels", {}),
                       "default_effort": m.get("default_effort", ""), "legacy": bool(m.get("legacy")),
-                      "retires": m.get("retires") or None, "options": m.get("options", [])}
+                      "retires": m.get("retires") or None, "range": bool(m.get("range")), "options": m.get("options", [])}
                      for m in catalog["models"]]}

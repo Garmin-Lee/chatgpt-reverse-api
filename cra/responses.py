@@ -516,6 +516,8 @@ class ResponseManager:
                 self._save_data(row, response)
             return response
         done = turn.state == "done"
+        if not done and response.get("status") == "completed":
+            return response     # 刚答完时网页版那边可能还没存好：以答完的为准，不退回成“还在答”
         proj = project(turn.messages or [], conversation_id=cid, final=done, file_url=file_url)
         response["output"] = proj.items
         ext.update({"message_id": turn.message_id, "title": turn.title or ext.get("title", ""), "end_turn": done,

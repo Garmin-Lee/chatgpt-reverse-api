@@ -323,6 +323,17 @@ def test_failed_response_is_read_back_later(harness):
     data = harness.client.get("/v1/responses/" + rid, headers=bearer(key)).json()
     assert data["status"] == "completed" and data["error"] is None
     assert data["output"][0]["content"][0]["text"] == "完整的回答" and data["chatgpt"]["message_id"] == "reply-1"
+    # 答完了以后网页版那边暂时还像没答完（刚答完时常见）：仍然是答完的样子
+    import cra.responses as responses_module
+    harness.upstream.conversations[CID] = build_document([
+        ("root", None), (q, message(q, "user", parts=["x"], status="finished_successfully", create_time=1)),
+        ("reply-1", message("reply-1", parts=["完整"], status="in_progress", create_time=2))])
+    responses_module.REFRESH_GAP, gap = 0, responses_module.REFRESH_GAP
+    try:
+        again = harness.client.get("/v1/responses/" + rid, headers=bearer(key)).json()
+    finally:
+        responses_module.REFRESH_GAP = gap
+    assert again["status"] == "completed" and again["output"][0]["content"][0]["text"] == "完整的回答"
 
 
 def test_background_resume_and_cancel(harness):

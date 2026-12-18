@@ -368,41 +368,53 @@
         compact ? null : h("td", { class: "right num" }, num(r.out_chars)))))));
   }
 
-  // 默认模型：和网页版的模型选择器一样。上面是滑杆（选中这一档的名字、模型名 ›），点模型名弹出“选择模型”：
-  // 默认（网页的“默认”滑杆）、每个系列最新的模型、旧版模型（子菜单，将下线的写日期）
+  // 默认模型：和网页版的模型选择器一样。选了“默认”时上面一行是“模型名 档位 ›”；选了别的模型时是档位（蓝字）和
+  // 模型名 ›，右上角“重置为默认”（回到默认 · 6.2 即时）；这一档能选“快速”时左上角是闪电。点模型名弹出“选择模型”：
+  // 默认、每个系列最新的模型、旧版模型（子菜单，将下线的写日期）
   function modelCard(choice) {
     const stroke = { fill: "none", stroke: "currentColor", "stroke-width": 1.7, "stroke-linecap": "round", "stroke-linejoin": "round" };
     const value = h("strong", { "aria-live": "polite" }, "正在读取模型");
     const caption = h("button", { type: "button", class: "picker-model", "aria-haspopup": "menu", "aria-expanded": "false", disabled: true });
     const status = h("span", { class: "hint", role: "status" });
     const save = h("button", { class: "btn primary", disabled: true }, "保存");
-    const reset = h("button", { type: "button", class: "picker-icon", title: "恢复已保存的设置", "aria-label": "恢复已保存的设置", disabled: true },
+    const reset = h("button", { type: "button", class: "picker-icon", title: "重置为默认", "aria-label": "重置为默认", hidden: true },
       svg("svg", { width: 16, height: 16, viewBox: "0 0 24 24", ...stroke }, svg("path", { d: "M3 12a9 9 0 1 0 3-6.7L3 8" }), svg("path", { d: "M3 3v5h5" })));
-    const mode = h("button", { type: "button", class: "picker-icon", title: "默认", "aria-label": "默认", disabled: true },
-      svg("svg", { width: 16, height: 16, viewBox: "0 0 24 24", ...stroke }, svg("path", { d: "M14 2 4 14h7l-1 8 10-13h-7Z" })));
+    const fast = h("button", { type: "button", class: "picker-icon tier", title: "快速", "aria-label": "快速", "aria-pressed": "false", hidden: true },
+      svg("svg", { width: 18, height: 18, viewBox: "0 0 24 24", ...stroke }, svg("path", { d: "M13 3 5 13h6l-1 8 8-10h-6Z" })));
     const track = h("input", { type: "range", min: "0", step: "1", "aria-label": "推理强度" });
     const fill = h("i", {}), dots = h("div", { class: "ticks" });
     const rail = h("div", { class: "effort-rail", hidden: true }, fill, dots, track);
     const menu = h("div", { class: "model-menu", role: "menu", "aria-label": "选择模型", hidden: true });
     const older = h("div", { class: "model-menu older", role: "menu", "aria-label": "旧版模型", hidden: true });
     const picker = h("div", { class: "picker" },
-      h("div", { class: "picker-head" }, mode, h("div", { class: "picker-value" }, value, caption), reset), rail, menu, older);
+      h("div", { class: "picker-head" }, h("span", { class: "picker-side" }, fast), h("div", { class: "picker-value" }, value, caption),
+        h("span", { class: "picker-side" }, reset)), rail, menu, older);
     const check = () => svg("svg", { class: "model-check", width: 16, height: 16, viewBox: "0 0 24 24", ...stroke, "stroke-width": 2 }, svg("path", { d: "m5 12.5 4.5 4.5L19 7.5" }));
     const chevron = () => svg("svg", { class: "model-chevron", width: 14, height: 14, viewBox: "0 0 24 24", ...stroke, "stroke-width": 2 }, svg("path", { d: "m9 6 6 6-6 6" }));
     const retires = date => { const m = /^\d{4}-(\d{2})-(\d{2})/.exec(date || ""); return m ? "将于 " + Number(m[1]) + "月" + Number(m[2]) + "日 下线" : ""; };
     let pending = choice;
-    api("GET", "/models").then(({ models, slider }) => {
-      const quick = slider || [];
-      let current = null, options = [];   // current 为 null 时是“默认”滑杆
+    api("GET", "/models").then(({ models }) => {
+      const home = models.find(m => m.range) || null;     // “默认”那一项
+      let current = null, quick = false;
       const close = () => { menu.hidden = older.hidden = true; caption.setAttribute("aria-expanded", "false"); };
       const paint = () => {
-        const point = options[Number(track.value)];
+        const point = current && current.options[Number(track.value)];
         if (!point) return;
-        pending = [point.model, point.effort];
+        const tier = (point.tiers || []).find(t => t.id === "fast");
+        if (!tier) quick = false;
+        fast.hidden = !tier;
+        fast.title = tier ? tier.name + (tier.description ? "（" + tier.description + "）" : "") : "快速";
+        fast.setAttribute("aria-pressed", String(quick));
+        fast.classList.toggle("on", quick);
+        pending = quick ? [point.model, point.effort, "fast"] : [point.model, point.effort];
+        picker.classList.toggle("home", !!current.range);
         value.textContent = point.label;
-        caption.replaceChildren(current ? current.short : point.caption || "", chevron());
-        track.setAttribute("aria-valuetext", (current ? current.title : "默认 " + (point.caption || "")) + " " + point.label);
-        const fraction = Number(track.value) / Math.max(1, options.length - 1);
+        value.hidden = !!current.range;
+        caption.replaceChildren(...[current.range ? point.caption || "" : current.short,
+          current.range ? h("span", { class: "picker-level" }, point.label) : null, chevron()].filter(Boolean));
+        reset.hidden = !home || current === home;
+        track.setAttribute("aria-valuetext", current.title + " " + (point.caption || "") + " " + point.label);
+        const fraction = Number(track.value) / Math.max(1, current.options.length - 1);
         fill.style.width = "calc(" + fraction * 100 + "% + " + (14 - 28 * fraction) + "px)";
         [...dots.children].forEach((dot, index) => dot.classList.toggle("on", index <= Number(track.value)));
         status.textContent = "";
@@ -410,14 +422,15 @@
       };
       const show = (entry, index) => {
         current = entry;
-        options = entry ? entry.options : quick;
-        mode.classList.toggle("on", !entry);
+        const options = entry ? entry.options : [];
         rail.hidden = options.length < 2;
         if (!options.length || index < 0 || index >= options.length) {
+          current = null;
           save.disabled = true;
+          value.hidden = false;
           value.textContent = "原设置暂不可用";
           caption.replaceChildren("选择模型", chevron());
-          rail.hidden = true;
+          rail.hidden = fast.hidden = reset.hidden = true;
           return;
         }
         track.max = String(options.length - 1);
@@ -425,32 +438,27 @@
         dots.replaceChildren(...options.map(() => h("b", {})));
         paint();
       };
-      const choose = entry => {
-        const index = entry.options.findIndex(o => o.model === entry.slug && o.effort === entry.default_effort);
-        show(entry, Math.max(0, index));
-        close();
-      };
+      const choose = entry => { quick = false; show(entry, 0); close(); };
       const row = (title, note, on, click, tail) => h("button", {
         type: "button", role: "menuitemradio", "aria-checked": String(on), class: "model-row" + (on ? " on" : ""), onclick: click },
         h("span", { class: "model-name" }, title, note ? h("small", {}, note) : null), on ? check() : tail || null);
       const draw = () => {
         const main = models.filter(m => !m.legacy), legacy = models.filter(m => m.legacy);
         menu.replaceChildren(h("div", { class: "model-menu-title" }, "选择模型"),
-          quick.length ? row("默认", "", !current, () => { show(null, 0); close(); }) : null,
           ...main.map(m => row(m.title, retires(m.retires), current === m, () => choose(m))),
           legacy.length ? h("hr", {}) : null,
           legacy.length ? h("button", { type: "button", class: "model-row more" + (legacy.includes(current) ? " on" : ""), "aria-haspopup": "menu",
             onclick: event => { event.stopPropagation(); older.hidden = !older.hidden; } }, h("span", { class: "model-name" }, "旧版模型"), chevron()) : null);
         older.replaceChildren(...legacy.map(m => row(m.title, retires(m.retires), current === m, () => choose(m))));
       };
+      // 保存的是（模型、档位[、fast]）：同一档在“默认”和单独的模型里都有时按“默认”显示（发出去的请求一样）
       const restore = () => {
-        const index = quick.findIndex(o => o.model === choice[0] && o.effort === choice[1]);
-        if (index >= 0) return show(null, index);
-        const entry = models.find(m => m.options.some(o => o.model === choice[0] && o.effort === choice[1]))
-          || models.find(m => m.slug === choice[0] && choice[1] === "");
-        if (!entry) return show(models.find(m => m.slug === choice[0]) || null, -1);
-        const at = entry.options.findIndex(o => o.model === choice[0] && o.effort === choice[1]);
-        show(entry, at >= 0 ? at : Math.max(0, entry.options.findIndex(o => o.effort === entry.default_effort)));
+        quick = choice[2] === "fast";
+        const at = entry => entry.options.findIndex(o => o.model === choice[0] && o.effort === choice[1]);
+        const entry = [home, ...models].find(m => m && at(m) >= 0);
+        if (entry) return show(entry, at(entry));
+        const same = models.find(m => m.slug === choice[0]);
+        show(same || null, same ? Math.max(0, same.options.findIndex(o => o.effort === choice[1])) : -1);
       };
       caption.onclick = event => {
         event.stopPropagation();
@@ -463,10 +471,9 @@
       };
       document.addEventListener("click", event => { if (!picker.contains(event.target)) close(); });
       picker.addEventListener("keydown", event => { if (event.key === "Escape") { close(); caption.focus(); } });
-      caption.disabled = reset.disabled = false;
-      mode.disabled = !quick.length;
-      mode.onclick = () => { show(null, 0); close(); };
-      reset.onclick = () => { restore(); close(); };
+      caption.disabled = false;
+      fast.onclick = () => { quick = !quick; paint(); };
+      reset.onclick = () => { quick = false; show(home, 0); close(); };
       track.oninput = paint;
       restore();
     }).catch(err => { value.textContent = "读取失败"; status.textContent = err.message; });

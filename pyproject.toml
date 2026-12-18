@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "chatgpt-reverse-api"
-version = "0.3.1"
+version = "0.4.0"
 description = "ChatGPT 网页版的非官方接口：账号池、OpenAI 兼容接口、Responses 接口（保存的会话、文件）、管理后台"
 readme = "README.md"
 license = "MIT"

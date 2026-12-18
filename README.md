@@ -231,10 +231,11 @@ Authorization: Bearer sk-cra-xxxxxxxx
 
 | 字段 | 说明 |
 | --- | --- |
-| `model` | 网页版的模型名，`auto` 表示用账号的默认模型。可用的名字见 `/v1/models` |
+| `model` | 网页版的模型名，或者 `/v1/models` 里选择器一项的 `id`。`auto` 是网页的“默认 · 即时”，由上游自己挑。写的是选择器一项并带了档位时，用这一项滑杆上那一档的模型（比如 `gpt-6-2-instant` + `high` 发出去是 `gpt-6-2-thinking-wm` 的“高”） |
 | `stream` | 流式（SSE）；`stream_options.include_usage` 为 true 时最后多一个带 `usage` 的块 |
 | `store` | 默认 `false`：用临时会话，不留在账号的聊天记录里。设为 `true` 用正常会话 |
 | `reasoning_effort` / `reasoning.effort` | 网页版的 5 档：`min`（轻度）、`standard`（中）、`extended`（高）、`xhigh`（极高）、`max`（最高）。OpenAI 的写法也认：`minimal` / `low` → 轻度，`medium` → 中，`high` → 高。模型没有这一档时用它有的、不超过这一档的最高一档（旧模型只有中、高） |
+| `service_tier` | `fast`（或 OpenAI 的 `priority`）是网页滑杆上的闪电“快速”（用量更高），只在这一档支持时才用；其余按标准速度 |
 | `include_reasoning` | 为 true 时把网页版的思考摘要放在 `reasoning_content`（流式在 delta 里） |
 
 - `messages` 里的 `system` / `developer` / `user` / `assistant` 原样转给网页版；`tool` 消息会作为用户消息转过去（网页版不支持外部函数调用）。
@@ -245,19 +246,20 @@ Authorization: Bearer sk-cra-xxxxxxxx
 
 #### `GET /v1/models`
 
-和网页版的模型选择器一样（网页现在从新、旧两份模型目录拼出选择器，这里也一样）：
+和网页版的模型选择器一样。网页的选择器只读一份目录（`/backend-api/models?…&merged=true`，新、旧模型合在一起），这里也只读这一份，`data` 的每一项就是选择器里的一项，顺序和网页一样：
 
 | 字段 | 含义 |
 | --- | --- |
-| `data[].legacy` | `false` 是选择器主列表：每个系列（Astra、Sol、Terra、Luna）最新的一个；`true` 是“旧版模型”里的，按版本号从新到旧 |
+| `data[].id` | 这一项的编号：“默认”是 `auto`；只有一个模型的是这个模型；“即时 + 思考”那种（GPT-6.2 Sol、GPT-6）是即时那个模型 |
+| `data[].range` | `true` 是“默认”：几个模型混在一条滑杆上（6.2 Sol 的即时 / 中 / 高、6.3 Astra 的轻度 / 中） |
+| `data[].legacy` | `false` 是选择器主列表，`true` 是“旧版模型”里的 |
 | `data[].retires` | 将要下线的日期（如 `2026-12-23`），没有就是 `null` |
-| `data[].thinking_efforts`、`effort_labels` | 这个模型的档位和网页滑杆上的名字（轻度 / 中 / 高 / 极高 / 最高） |
-| `data[].default_effort` | 网页上选这个模型时默认的档位 |
-| `data[].options` | 这个模型的滑杆：按顺序的 `{model, effort, label}`。旧目录的模型（GPT-6、GPT-5.6）一条滑杆跨两个模型：即时是 `gpt-6-instant`，中、高是 `gpt-6-thinking` |
-| `slider` | 网页上“默认”那条滑杆：每一档的 `{model, effort, label, caption}`（`caption` 是滑杆上方显示的模型名，和网页一样，前几档写的是旧目录“最新”一组的名字） |
-| `default` | 账号的默认模型和档位 |
+| `data[].options` | 这一项的滑杆，按顺序的 `{model, effort, label, caption, tiers}`：用哪个模型、哪个档位、滑杆上的名字、滑杆上方写的模型名、除标准外还能选的速度（`[{id: "fast", name: "快速", description: "用量更高"}]`，网页上的闪电）。比如 GPT-6.2 Sol 是即时（`gpt-6-2-instant`）、中 / 高 / 极高（`gpt-6-2-thinking-wm`） |
+| `data[].thinking_efforts`、`effort_labels` | 这一项滑杆上的档位和名字 |
+| `slider` | “默认”那一项的滑杆（同它的 `options`） |
+| `default` | 账号的默认模型 |
 
-管理后台总览的“默认模型”和网页的选择器一样：点模型名打开“选择模型”（默认、主列表、旧版模型），闪电切回“默认”滑杆，复位按钮恢复已保存的设置，点保存才生效。
+管理后台总览的“默认模型”和网页的选择器一样：选了“默认”时上面一行是“模型名 档位 ›”；选了别的模型时是档位和模型名，右上角“重置为默认”回到默认 · 6.2 即时；这一档能选“快速”时左上角有闪电。点模型名打开“选择模型”（默认、主列表、旧版模型子菜单），点保存才生效。
 
 上游有时仅返回后台生成通知。普通会话会按原提问编号等待结果，临时会话若无法回读则会返回错误。服务不会为了取回答案擅自把临时会话改为保留历史。
 

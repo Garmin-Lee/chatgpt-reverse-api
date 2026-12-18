@@ -33,6 +33,7 @@ class ChatRequest:
     account_id: str = ""
     temporary: bool = False
     effort: str = ""
+    service_tier: str = ""     # 速度：fast 是网页滑杆上的闪电（快速）
     reasoning: bool = False
     regenerate: bool = False   # 重新回答：parent_message_id 是要重答的那条回答，往上找到它的提问，在提问前面那条消息下面重新问
     snapshots: bool = False    # 每次这一轮的消息有变化就交出一个 snapshot 事件（Responses 接口按它算输出项）
@@ -99,7 +100,8 @@ async def run_chat(pool: AccountPool, req: ChatRequest, outcome: ChatOutcome | N
             messages = await _materialize(client, req.messages)
             payload = conversation_payload(
                 messages, model=model, conversation_id=req.conversation_id, parent_message_id=parent,
-                temporary=req.temporary, effort=req.effort if model == req.model else "", timezone_name=pool.settings.timezone,
+                temporary=req.temporary, effort=req.effort if model == req.model else "",
+                service_tier=req.service_tier if model == req.model else "", timezone_name=pool.settings.timezone,
             )
             assembler = AnswerAssembler(reasoning=req.reasoning)
             handoff = ""

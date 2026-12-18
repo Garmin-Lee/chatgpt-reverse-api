@@ -1,23 +1,24 @@
 """网页版模型选择器的目录。
 
-网页版现在从两份目录拼出模型选择器：
-- /backend-api/tpp/models/（新目录）：工作模式的模型（GPT-6.3 Astra、GPT-6.2 Sol……），每个模型 5 档思考强度，
-  `versions[].intelligence_presets` 是选择器滑杆上每一档的名字，`slider_settings` 是“默认”那条滑杆，
-  `categories` 里有将要下线的日期；
-- /backend-api/models（旧目录）：GPT-6、GPT-5.6 这类旧模型，每个版本一组“即时 / 中 / 高”。
+网页版的选择器只读一份目录：/backend-api/models?…&merged=true（新、旧模型合在一起的那份）。
+- versions：选择器里的每一项，按网页的顺序。id 为 latest、is_model_range 为真的是“默认”，
+  几个模型混在一条滑杆上；picker_group 为 older 的放在“旧版模型”里；
+- versions[].intelligence_presets：这一项滑杆上的每一档（用哪个模型、哪个思考档位、显示的名字，
+  selected_display_version / subtitle 是滑杆上方那一行写的模型名）；
+- models：每个模型自己能用的思考档位；categories：将要下线的日期。
 
-这里整理成和网页一样的三部分：
-- slider：“默认”滑杆的每一档（模型、档位、显示的名字）；
-- models 里 legacy 为 False 的：每个系列（Astra、Sol、Terra、Luna）最新的一个，网页选择器的主列表；
-- legacy 为 True 的：网页上“旧版模型”里的，retires 是下线日期。
+整理成 {"default", "slider", "models", "slugs"}：
+- models：选择器里的每一项（slug 是这一项的编号，见 entry_id），options 是它的滑杆，按顺序的
+  （模型、档位、名字、caption）；legacy 为真的是“旧版模型”，retires 是下线日期，range 为真的是“默认”；
+- slider：“默认”那一项的滑杆；
+- slugs：每个模型能用的思考档位（请求里直接写模型名时用来调档位）。
 
-每一项的 options 是它的滑杆：按顺序的（模型、档位、名字），选中一档就是用这个模型和档位。
+滑杆的每一档还带 tiers：除了标准以外还能选的速度（网页滑杆左上角的闪电就是“快速”，用量更高），
+请求里写 service_tier（fast）就是打开它。
 """
 
 from __future__ import annotations
 
-import re
-from collections import Counter
 from typing import Any
 
 # 网页版的思考档位，从低到高；名字是选择器滑杆上显示的
@@ -30,9 +31,14 @@ ALIASES = {
     "high": "extended", "extended": "extended",
     "xhigh": "xhigh", "max": "max",
 }
-FAMILIES = ("Astra", "Sol", "Terra", "Luna")
-LEGACY_PRIORITY = 50     # 旧目录里的模型没有 priority，排在同一版本号的新模型后面
-_NAME = re.compile(r"^GPT-(\d+(?:\.\d+)*)(?:\s+(.+))?$")
+AUTO = "auto"     # “默认”那一项的编号：ChatGPT 收到 model=auto 时和网页“默认 · 即时”一样，由它自己挑（现在是 gpt-6-2）
+# 速度档：网页版请求里的 service_tier；OpenAI 的 priority 当作快速
+TIERS = {"fast": "fast", "priority": "fast", "ultrafast": "ultrafast"}
+
+
+def normalize_tier(value: Any) -> str:
+    """换成网页版的速度档；标准（standard / default / auto）和认不出的返回空串。"""
+    return TIERS.get(str(value or "").strip().lower(), "")
 
 
 def normalize_effort(value: Any) -> str:
@@ -46,14 +52,6 @@ def rank(effort: str) -> int:
 
 def short_title(title: str) -> str:
     return title[4:] if title.startswith("GPT-") else title
-
-
-def _version(title: str) -> tuple[tuple[int, ...], str]:
-    """“GPT-6.2 Sol” → ((6, 2), "Sol")；没有版本号的返回 ((), "")。"""
-    match = _NAME.match(title.strip())
-    if not match:
-        return (), ""
-    return tuple(int(x) for x in match.group(1).split(".")), (match.group(2) or "").strip()
 
 
 def _dicts(value: Any) -> list[dict[str, Any]]:
@@ -71,196 +69,128 @@ def _retiring(data: dict[str, Any]) -> dict[str, str]:
     return out
 
 
-def _updated(data: dict[str, Any]) -> dict[str, str]:
-    """模型 → 分类的更新日期。网页的旧版模型里，同一版本号的按这个从早到晚排。"""
-    out: dict[str, str] = {}
-    for c in _dicts(data.get("categories")):
-        for slug in [c.get("default_model"), *(c.get("supported_models") or [])]:
-            if slug and c.get("date_updated"):
-                out.setdefault(str(slug), str(c["date_updated"])[:10])
+def _slugs(data: dict[str, Any]) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for model in _dicts(data.get("models")):
+        if model.get("slug"):
+            levels = {str(e.get("thinking_effort")) for e in _dicts(model.get("thinking_efforts")) if e.get("thinking_effort")}
+            out[str(model["slug"])] = sorted(levels, key=rank)
     return out
 
 
-def _presets(version: dict[str, Any]) -> list[dict[str, Any]]:
-    return [p for p in _dicts(version.get("intelligence_presets"))
-            if p.get("preset_type", "available") == "available" and p.get("model_slug") and p.get("title")]
+def entry_id(version: dict[str, Any], options: list[dict[str, str]], taken: set[str]) -> str:
+    """选择器一项的编号：“默认”是 auto；只有一个模型的就是这个模型；“即时 + 思考”那种（GPT-6.2 Sol、GPT-6）
+    用即时那个模型（请求里只写它、不带档位就是即时，带档位就换成同一项里那一档的模型）。"""
+    if version.get("is_model_range") or version.get("id") == "latest":
+        base = AUTO
+    else:
+        base = options[0]["model"]
+    return base if base not in taken else f"{base}@{version.get('id')}"
 
 
-def _versions(data: dict[str, Any]) -> list[dict[str, Any]]:
-    return [v for v in _dicts(data.get("versions")) if v.get("enabled", True)]
+def _entry(slug: str, title: str, short: str, options: list[dict[str, str]], *, legacy: bool, priority: int,
+           retires: str = "", range_: bool = False) -> dict[str, Any]:
+    labels: dict[str, str] = {}
+    for o in options:
+        if o["effort"]:
+            labels.setdefault(o["effort"], o["label"])
+    return {"slug": slug, "title": title, "short": short or short_title(title), "efforts": list(labels), "labels": labels,
+            "default_effort": "", "options": options, "legacy": legacy, "retires": retires, "priority": priority,
+            "range": range_}
 
 
-def _option(model: str, effort: str, label: str) -> dict[str, str]:
-    return {"model": model, "effort": effort, "label": label}
-
-
-def _entry(slug: str, title: str, short: str, options: list[dict[str, str]], *, legacy: bool,
-           priority: float, retires: str = "", default_effort: str = "", updated: str = "") -> dict[str, Any]:
-    efforts = [o["effort"] for o in options if o["model"] == slug and o["effort"]]
-    return {
-        "slug": slug, "title": title, "short": short or short_title(title),
-        "efforts": efforts, "labels": {o["effort"]: o["label"] for o in options if o["model"] == slug and o["effort"]},
-        "default_effort": default_effort if default_effort in efforts else "",
-        "options": options, "legacy": legacy, "retires": retires, "priority": priority, "updated": updated,
-    }
-
-
-def _new_catalog(data: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, str] | None, list[dict[str, str]]]:
-    retiring, updated = _retiring(data), _updated(data)
-    names: dict[str, dict[str, str]] = {}
-    shorts: dict[str, str] = {}
-    for version in _versions(data):
-        for preset in _presets(version):
-            if preset.get("thinking_effort"):
-                names.setdefault(str(preset["model_slug"]), {}).setdefault(str(preset["thinking_effort"]), str(preset["title"]))
-        for slug in version.get("slugs") or []:
-            shorts.setdefault(str(slug), str(version.get("short_display_text_for_intelligence") or ""))
-    entries = []
-    for model in _dicts(data.get("models")):
-        slug = str(model.get("slug") or "")
-        if not slug:
+def build_catalog(data: dict[str, Any] | None) -> dict[str, Any]:
+    """一个账号的目录 → {"default", "slider", "models", "slugs"}，顺序和网页一样。"""
+    data = data if isinstance(data, dict) else {}
+    retiring, slugs = _retiring(data), _slugs(data)
+    entries: list[dict[str, Any]] = []
+    taken: set[str] = set()
+    for version in _dicts(data.get("versions")):
+        if not version.get("enabled", True):
             continue
-        levels = sorted({str(e["thinking_effort"]) for e in _dicts(model.get("thinking_efforts")) if e.get("thinking_effort")}, key=rank)
-        short_labels = {str(e["thinking_effort"]): str(e.get("short_label") or "") for e in _dicts(model.get("thinking_efforts"))}
-        label = lambda e: names.get(slug, {}).get(e) or EFFORT_NAMES.get(e) or short_labels.get(e) or e
-        options = [_option(slug, e, label(e)) for e in levels] or [_option(slug, "", "默认")]
-        priority = model.get("priority")
-        entries.append(_entry(slug, str(model.get("title") or slug), shorts.get(slug, ""), options, legacy=True,
-                              priority=priority if isinstance(priority, (int, float)) else LEGACY_PRIORITY - 1,
-                              retires=retiring.get(slug, ""), default_effort=str(model.get("default_thinking_effort") or ""),
-                              updated=updated.get(slug, "")))
-    # 每个系列只有最新的一个在主列表里，其余都是旧版
-    newest: dict[str, dict[str, Any]] = {}
-    for entry in entries:
-        number, family = _version(entry["title"])
-        if family in FAMILIES and number:
-            best = newest.get(family)
-            if best is None or (number, -entry["priority"]) > (_version(best["title"])[0], -best["priority"]):
-                newest[family] = entry
-    for entry in newest.values():
-        entry["legacy"] = False
-    known = {e["slug"]: e for e in entries}
-    default = None
-    slug = str(data.get("default_model_slug") or "")
-    if slug in known:
-        default = {"model": slug, "effort": known[slug]["default_effort"]}
-    slider = []
-    for item in _dicts(data.get("slider_settings")):
-        entry = known.get(str(item.get("model_slug") or ""))
-        effort = str(item.get("thinking_effort") or "")
-        if entry and (effort in entry["efforts"] or (not effort and not entry["efforts"])):
-            slider.append(_option(entry["slug"], effort, entry["labels"].get(effort, "默认")))
-    return entries, default, slider
-
-
-def _old_catalog(data: dict[str, Any], *, all_versions: bool) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """旧目录的每个版本是一项（latest 除外，它的名字给“默认”滑杆用）。返回 (各项, latest 那一组预设)。"""
-    retiring, updated = _retiring(data), _updated(data)
-    entries, latest = [], []
-    for version in _versions(data):
-        presets = sorted(_presets(version), key=lambda p: p.get("id", 0))
+        presets = sorted((p for p in _dicts(version.get("intelligence_presets"))
+                          if p.get("preset_type", "available") == "available" and p.get("model_slug") and p.get("title")),
+                         key=lambda p: p.get("id", 0) if isinstance(p.get("id"), int) else 0)
         if not presets:
             continue
-        if version.get("id") == "latest":
-            latest = presets
-            if not all_versions:
+        range_ = bool(version.get("is_model_range"))
+        title = str(version.get("display_text_for_intelligence") or version.get("display_text_full") or version.get("display_text") or "")
+        short = str(version.get("short_display_text_for_intelligence") or version.get("display_text") or short_title(title))
+        options = [{"model": str(p["model_slug"]), "effort": str(p.get("thinking_effort") or ""), "label": str(p["title"]),
+                    "caption": str(p.get("selected_display_version") or p.get("subtitle") or short),
+                    "tiers": [{"id": str(t["service_tier"]), "name": str(t.get("title") or t["service_tier"]),
+                               "description": str(t.get("subtitle") or "")}
+                              for t in _dicts(p.get("service_tier_options")) if t.get("service_tier") and t["service_tier"] != "standard"]}
+                   for p in presets]
+        slug = entry_id(version, options, taken)
+        taken.add(slug)
+        used = [*(o["model"] for o in options), *(str(s) for s in version.get("slugs") or [])]
+        entries.append(_entry(slug, title or slug, short, options, legacy=version.get("picker_group") == "older",
+                              priority=len(entries), retires=next((retiring[s] for s in used if s in retiring), ""),
+                              range_=range_))
+    if not entries:     # 没有选择器分组的账号：每个模型一项
+        for model in _dicts(data.get("models")):
+            slug = str(model.get("slug") or "")
+            if not slug or slug in taken:
                 continue
-        options = [_option(str(p["model_slug"]), str(p.get("thinking_effort") or ""), str(p["title"])) for p in presets]
-        thinking = next((o["model"] for o in options if o["effort"]), options[0]["model"])
-        title = str(version.get("display_text_for_intelligence") or version.get("display_text") or thinking)
-        short = str(version.get("short_display_text_for_intelligence") or "")
-        retires = next((retiring[s] for s in [*(version.get("slugs") or []), *(o["model"] for o in options)] if s in retiring), "")
-        entries.append(_entry(thinking, title, short if short != title else short_title(title), options,
-                              legacy=not (all_versions and version.get("id") == "latest"),
-                              priority=LEGACY_PRIORITY, retires=retires,
-                              updated=next((updated[s] for s in [thinking, *(version.get("slugs") or [])] if s in updated), "")))
-    return entries, latest
-
-
-def build_catalog(new: dict[str, Any] | None, old: dict[str, Any] | None) -> dict[str, Any]:
-    """一个账号的两份目录 → {"default", "slider", "models"}，排好顺序。"""
-    entries: list[dict[str, Any]] = []
-    default, slider, latest = None, [], []
-    if new and _dicts(new.get("models")):
-        entries, default, slider = _new_catalog(new)
-    if old:
-        olds, latest = _old_catalog(old, all_versions=not entries)
-        have = {e["slug"] for e in entries}
-        entries += [e for e in olds if e["slug"] not in have]
-        if default is None and old.get("default_model_slug"):
-            default = {"model": str(old["default_model_slug"]), "effort": ""}
-        if not slider:
-            slider = [_option(str(p["model_slug"]), str(p.get("thinking_effort") or ""), str(p["title"])) for p in latest]
-            latest = []
-    return {"default": default, "slider": label_slider(slider, latest, entries), "models": order(entries)}
-
-
-def label_slider(slider: list[dict[str, str]], latest: list[dict[str, Any]],
-                 entries: list[dict[str, Any]]) -> list[dict[str, str]]:
-    """和网页一样给“默认”滑杆的每一档起名字：前几档沿用旧目录 latest 那一组的名字（即时 / 中 / 高），
-    其余用自己模型的档位名；caption 是滑杆上方那一行的模型名。"""
-    shorts = {e["slug"]: e["short"] for e in entries}
-    out = [dict(o) for o in slider]
-    lead = out[:len(latest)]
-    if lead:
-        common = Counter(o["model"] for o in lead).most_common(1)[0][0]
-        for o, preset in zip(lead, latest):
-            o["label"] = str(preset["title"])
-            o["caption"] = shorts.get(common, short_title(common))
-    for o in out[len(lead):]:
-        o["caption"] = shorts.get(o["model"], short_title(o["model"]))
-    return out
-
-
-def _sort_key(entry: dict[str, Any]) -> tuple:
-    number, _ = _version(entry["title"])
-    if not entry["legacy"]:
-        return (0, entry["priority"], ())
-    padded = (tuple(number) + (0, 0, 0))[:3]      # “6” 和 “6.2” 比较时当成 6.0.0、6.2.0
-    return (1, tuple(-x for x in padded) if number else (1, 0, 0), entry.get("updated") or "9999", entry["priority"], entry["title"])
+            taken.add(slug)
+            levels = slugs.get(slug) or []
+            title = str(model.get("title") or slug)
+            options = [{"model": slug, "effort": e, "label": EFFORT_NAMES.get(e, e), "caption": short_title(title), "tiers": []}
+                       for e in levels] or [{"model": slug, "effort": "", "label": "默认", "caption": short_title(title), "tiers": []}]
+            entries.append(_entry(slug, title, short_title(title), options, legacy=False, priority=len(entries),
+                                  retires=retiring.get(slug, "")))
+    picker = next((e for e in entries if e["range"]), None)
+    default = {"model": str(data["default_model_slug"]), "effort": ""} if data.get("default_model_slug") else None
+    return {"default": default, "slider": [dict(o) for o in picker["options"]] if picker else [], "models": entries, "slugs": slugs}
 
 
 def order(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """主列表按网页的优先级；旧版按版本号从新到旧，同一版本号的按分类的更新日期从早到晚。"""
-    return sorted(entries, key=_sort_key)
+    """主列表在前、旧版在后，各自保持网页的顺序。"""
+    return sorted(entries, key=lambda e: (bool(e.get("legacy")), e.get("priority", 0)))
 
 
 def merge(catalogs: list[dict[str, Any]]) -> dict[str, Any]:
-    """几个账号的目录合在一起：模型取并集（有一个账号放在主列表里就算主列表），默认和滑杆取第一个有的账号。"""
+    """几个账号的目录合在一起：各项取并集（同一项以先出现的账号为准，有一个账号放在主列表里就算主列表）。"""
     models: dict[str, dict[str, Any]] = {}
+    slugs: dict[str, list[str]] = {}
     default, slider = None, []
     for catalog in catalogs:
         default = default or catalog.get("default")
         slider = slider or catalog.get("slider") or []
+        for slug, levels in (catalog.get("slugs") or {}).items():
+            slugs[slug] = sorted(set(slugs.get(slug, [])) | set(levels), key=rank)
         for entry in catalog.get("models") or []:
             current = models.get(entry["slug"])
             if current is None:
-                models[entry["slug"]] = {**entry, "options": [dict(o) for o in entry.get("options") or []],
-                                         "efforts": list(entry.get("efforts") or []), "labels": dict(entry.get("labels") or {})}
-                continue
-            current["legacy"] = current["legacy"] and entry.get("legacy", True)
-            current["priority"] = min(current["priority"], entry.get("priority", LEGACY_PRIORITY))
-            current["retires"] = current["retires"] or entry.get("retires", "")
-            for option in entry.get("options") or []:
-                if not any(o["model"] == option["model"] and o["effort"] == option["effort"] for o in current["options"]):
-                    current["options"].append(dict(option))
-            current["options"].sort(key=lambda o: (o["model"] != current["slug"], rank(o["effort"])))
-            for effort in entry.get("efforts") or []:
-                if effort not in current["efforts"]:
-                    current["efforts"].append(effort)
-                    current["labels"].setdefault(effort, entry.get("labels", {}).get(effort, EFFORT_NAMES.get(effort, effort)))
-            current["efforts"].sort(key=rank)
-    return {"default": default, "slider": slider, "models": order(list(models.values()))}
+                models[entry["slug"]] = {**entry, "priority": len(models), "options": [dict(o) for o in entry.get("options") or []]}
+            else:
+                current["legacy"] = current["legacy"] and entry.get("legacy", True)
+                current["retires"] = current["retires"] or entry.get("retires", "")
+    return {"default": default, "slider": slider, "models": order(list(models.values())), "slugs": slugs}
+
+
+def _entry_of(catalog: dict[str, Any], model: str) -> dict[str, Any] | None:
+    return next((e for e in catalog.get("models") or [] if e["slug"] == model), None)
 
 
 def supports(catalog: dict[str, Any], model: str, effort: str) -> bool:
-    """选择器里有没有这个（模型、档位）。"""
+    """选择器里有没有这个（模型、档位）：某一项滑杆上的一档，或者某一项本身（不带档位 / 带它有的档位），
+    或者目录里的模型和它自己能用的档位。"""
     for entry in catalog.get("models") or []:
         if any(o["model"] == model and o["effort"] == effort for o in entry.get("options") or []):
             return True
-        if entry["slug"] == model and effort == "":
+        if entry["slug"] == model and (effort == "" or effort in entry.get("efforts", [])):
             return True
-    return any(o["model"] == model and o["effort"] == effort for o in catalog.get("slider") or [])
+    levels = (catalog.get("slugs") or {}).get(model)
+    return levels is not None and (effort == "" or effort in levels)
+
+
+def _fit(levels: list[str], effort: str) -> str:
+    if not levels or effort in levels:
+        return effort
+    lower = [e for e in levels if rank(e) <= rank(effort)]
+    return lower[-1] if lower else levels[0]
 
 
 def fit_effort(catalog: dict[str, Any], model: str, effort: str) -> str:
@@ -268,9 +198,30 @@ def fit_effort(catalog: dict[str, Any], model: str, effort: str) -> str:
     目录里查不到这个模型（或者它没有档位可选，比如 auto）时原样返回。"""
     if not effort:
         return effort
-    levels = sorted({o["effort"] for e in catalog.get("models") or [] for o in e.get("options") or []
-                     if o["model"] == model and o["effort"]}, key=rank)
-    if not levels or effort in levels:
-        return effort
-    lower = [e for e in levels if rank(e) <= rank(effort)]
-    return lower[-1] if lower else levels[0]
+    levels = (catalog.get("slugs") or {}).get(model) or sorted({o["effort"] for e in catalog.get("models") or []
+                                                                for o in e.get("options") or [] if o["model"] == model and o["effort"]}, key=rank)
+    return _fit(levels, effort)
+
+
+def resolve(catalog: dict[str, Any], model: str, effort: str) -> tuple[str, str]:
+    """请求里的（模型、档位）→ 真正发给网页版的。写的是选择器一项的编号并带了档位时，换成这一项滑杆上那一档的模型
+    （比如 gpt-6-2-instant + extended → gpt-6-2-thinking-wm 的 extended；auto + min → gpt-6.3-astra-wm 的 min），
+    没有这一档就用不超过它的最高一档；其余的只把档位调到这个模型有的档位上。"""
+    entry = _entry_of(catalog, model)
+    if entry and effort and entry.get("efforts"):
+        level = _fit(sorted(entry["efforts"], key=rank), effort)
+        hit = next((o for o in entry["options"] if o["effort"] == level), None)
+        if hit:
+            return hit["model"], hit["effort"]
+    return model, fit_effort(catalog, model, effort)
+
+
+def fit_tier(catalog: dict[str, Any], model: str, effort: str, tier: str) -> str:
+    """速度档只在这一档支持时才用（目录里查不到这个模型时原样返回）。"""
+    tier = normalize_tier(tier)
+    if not tier:
+        return ""
+    found = [o for e in catalog.get("models") or [] for o in e.get("options") or [] if o["model"] == model and o["effort"] == effort]
+    if not found and model not in (catalog.get("slugs") or {}):
+        return tier
+    return tier if any(t.get("id") == tier for o in found for t in o.get("tiers") or []) else ""

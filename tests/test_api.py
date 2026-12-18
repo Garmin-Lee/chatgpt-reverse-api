@@ -157,105 +157,122 @@ def test_switches_account_when_rate_limited(harness):
     assert harness.store.account(second["id"])["success"] == 1
 
 
-def _efforts(default="min"):
-    names = [("min", "轻度"), ("standard", "标准"), ("extended", "深度"), ("xhigh", "极高"), ("max", "深入")]
-    return [{"thinking_effort": e, "short_label": n} for e, n in names]
+LEVELS = [("min", "轻度"), ("standard", "中"), ("extended", "高"), ("xhigh", "极高"), ("max", "最高")]
+FAST = [{"service_tier": "standard", "title": "标准"}, {"service_tier": "fast", "title": "快速", "subtitle": "用量更高"}]
 
 
-def _wm(slug, title, priority, default="min"):
-    return {"slug": slug, "title": title, "priority": priority, "default_thinking_effort": default,
-            "thinking_efforts": _efforts()}
+def _preset(i, slug, effort, title, version="", tiers=None):
+    p = {"id": i, "title": title, "model_slug": slug, "preset_type": "available", "selected_display_version": version}
+    if effort:
+        p["thinking_effort"] = effort
+    if tiers:
+        p["service_tier_options"] = tiers
+    return p
 
 
-def _version(id_, slug):
-    titles = [("min", "轻度"), ("standard", "中"), ("extended", "高"), ("xhigh", "极高"), ("max", "最高")]
-    return {"id": id_, "enabled": True, "short_display_text_for_intelligence": id_, "slugs": [slug],
-            "intelligence_presets": [{"id": i, "title": t, "model_slug": slug, "thinking_effort": e,
-                                      "preset_type": "available"} for i, (e, t) in enumerate(titles)]}
+def _wm_version(id_, slug, title, group=None, tiers=None):
+    v = {"id": id_, "enabled": True, "display_text": id_, "display_text_for_intelligence": title,
+         "short_display_text_for_intelligence": id_, "slugs": [slug],
+         "intelligence_presets": [_preset(i, slug, e, t, id_, tiers) for i, (e, t) in enumerate(LEVELS)]}
+    if group:
+        v["picker_group"] = group
+    return v
 
 
-NEW_CATALOG = {
-    "default_model_slug": "gpt-6.3-astra-wm",
-    "models": [_wm("gpt-5.6-sol-wm", "GPT-5.6 Sol", 10), _wm("gpt-6-astra-wm", "GPT-6 Astra", 7),
-               _wm("gpt-6.1-terra-wm", "GPT-6.1 Terra", 5), _wm("gpt-6.3-astra-wm", "GPT-6.3 Astra", 2),
-               _wm("gpt-6.2-astra-wm", "GPT-6.2 Astra", 4), _wm("gpt-6.2-sol-wm", "GPT-6.2 Sol", 4),
-               _wm("gpt-6-2-thinking-wm", "GPT-6.2", 2, "standard"), _wm("gpt-6-luna-wm", "GPT-6 Luna", 9, "standard")],
-    "versions": [_version("6.3 Astra", "gpt-6.3-astra-wm"), _version("6.2 Sol", "gpt-6.2-sol-wm"),
-                 _version("6 Luna", "gpt-6-luna-wm")],
-    "categories": [{"default_model": "gpt-5.6-sol-wm", "supported_models": ["gpt-5.6-sol-wm"], "date_updated": "2026-06-14",
-                    "is_soft_deprecated": True, "hard_deprecation_date": "2026-12-23T00:00:00"},
-                   {"default_model": "gpt-6.2-astra-wm", "date_updated": "2026-11-02"},
-                   {"default_model": "gpt-6-2-thinking-wm", "date_updated": "2026-12-01"}],
-    "slider_settings": [{"model_slug": "gpt-6-luna-wm", "thinking_effort": "extended"},
-                        {"model_slug": "gpt-6.2-sol-wm", "thinking_effort": "min"},
-                        {"model_slug": "gpt-6.2-sol-wm", "thinking_effort": "standard"},
-                        {"model_slug": "gpt-6.3-astra-wm", "thinking_effort": "min"},
-                        {"model_slug": "gpt-6.3-astra-wm", "thinking_effort": "standard"}],
-}
-OLD_CATALOG = {
+# 网页版选择器读的那份合并目录（/backend-api/models?…&merged=true）的样子
+MERGED = {
     "default_model_slug": "gpt-6-2",
-    "models": [{"slug": "gpt-6-2-instant"}, {"slug": "gpt-6-thinking"}, {"slug": "research"}],
+    "models": [{"slug": "gpt-6-2"}, {"slug": "gpt-6-2-instant"}, {"slug": "gpt-6-instant"},
+               {"slug": "gpt-6-thinking", "thinking_efforts": [{"thinking_effort": "standard"}, {"thinking_effort": "extended"}]},
+               *({"slug": s, "thinking_efforts": [{"thinking_effort": e} for e, _ in LEVELS]}
+                 for s in ("gpt-6-2-thinking-wm", "gpt-6.3-astra-wm", "gpt-6.1-terra-wm", "gpt-6.2-sol-wm", "gpt-5.6-sol-wm"))],
+    "picker_groups": [{"id": "older", "title": "旧版模型", "presentation": "nested"}],
     "versions": [
-        {"id": "latest", "enabled": True, "display_text_for_intelligence": "GPT-6.2", "intelligence_presets": [
-            {"id": 0, "title": "即时", "model_slug": "gpt-6-2-instant", "preset_type": "available"},
-            {"id": 1, "title": "中", "model_slug": "gpt-6-2-thinking", "thinking_effort": "standard", "preset_type": "available"},
-            {"id": 2, "title": "高", "model_slug": "gpt-6-2-thinking", "thinking_effort": "extended", "preset_type": "available"}]},
-        {"id": "6", "enabled": True, "display_text_for_intelligence": "GPT-6", "short_display_text_for_intelligence": "GPT-6",
+        {"id": "latest", "is_model_range": True, "enabled": True, "display_text_for_intelligence": "默认",
+         "slugs": ["gpt-6-2", "gpt-6-2-thinking-wm", "gpt-6.3-astra-wm"], "intelligence_presets": [
+            {"id": 0, "title": "即时", "model_slug": "gpt-6-2", "lane": "auto", "preset_type": "available", "subtitle": "6.2 Sol"},
+            _preset(1, "gpt-6-2-thinking-wm", "standard", "中", "6.2 Sol"),
+            _preset(2, "gpt-6-2-thinking-wm", "extended", "高", "6.2 Sol"),
+            _preset(3, "gpt-6.3-astra-wm", "min", "轻度", "6.3 Astra", FAST),
+            _preset(4, "gpt-6.3-astra-wm", "standard", "中", "6.3 Astra", FAST)]},
+        _wm_version("6.3 Astra", "gpt-6.3-astra-wm", "GPT-6.3 Astra", tiers=FAST),
+        {"id": "6.2", "enabled": True, "display_text": "6.2 Sol", "display_text_for_intelligence": "GPT-6.2 Sol",
+         "short_display_text_for_intelligence": "6.2 Sol", "slugs": ["gpt-6-2-instant", "gpt-6-2-thinking-wm", "gpt-6-2"],
+         "intelligence_presets": [
+            _preset(0, "gpt-6-2-instant", "", "即时", "6.2 Sol"), _preset(1, "gpt-6-2-thinking-wm", "standard", "中", "6.2 Sol"),
+            _preset(2, "gpt-6-2-thinking-wm", "extended", "高", "6.2 Sol"), _preset(3, "gpt-6-2-thinking-wm", "xhigh", "极高", "6.2 Sol"),
+            {"id": 4, "title": "未开放", "model_slug": "gpt-6-2-thinking-wm", "thinking_effort": "max", "preset_type": "unavailable"}]},
+        _wm_version("6.1 Terra", "gpt-6.1-terra-wm", "GPT-6.1 Terra"),
+        _wm_version("6.2 Sol", "gpt-6.2-sol-wm", "GPT-6.2 Sol Work", group="older"),
+        {"id": "6", "enabled": True, "display_text": "GPT-6", "display_text_for_intelligence": "GPT-6", "picker_group": "older",
          "slugs": ["gpt-6-instant", "gpt-6-thinking"], "intelligence_presets": [
-            {"id": 0, "title": "即时", "model_slug": "gpt-6-instant", "preset_type": "available"},
-            {"id": 1, "title": "中", "model_slug": "gpt-6-thinking", "thinking_effort": "standard", "preset_type": "available"},
-            {"id": 2, "title": "高", "model_slug": "gpt-6-thinking", "thinking_effort": "extended", "preset_type": "available"},
-            {"id": 3, "title": "未开放", "model_slug": "gpt-6-thinking", "preset_type": "unavailable"}]}],
+            _preset(0, "gpt-6-instant", "", "即时", "GPT-6"), _preset(1, "gpt-6-thinking", "standard", "中", "GPT-6"),
+            _preset(2, "gpt-6-thinking", "extended", "高", "GPT-6")]},
+        _wm_version("5.6 Sol", "gpt-5.6-sol-wm", "GPT-5.6 Sol", group="older"),
+        {"id": "off", "enabled": False, "intelligence_presets": [_preset(0, "gpt-x", "", "关")]}],
+    "categories": [{"default_model": "gpt-5.6-sol-wm", "supported_models": ["gpt-5.6-sol-wm"],
+                    "is_soft_deprecated": True, "hard_deprecation_date": "2026-12-23T00:00:00"}],
 }
 
 
 def test_model_picker_like_web(harness, monkeypatch):
     from conftest import FakeClient
     from cra.upstream.client import ChatGPTClient
+    paths = []
     async def catalog(self, method, path, **kwargs):
-        return NEW_CATALOG if "/tpp/" in path else OLD_CATALOG
+        paths.append(path)
+        return MERGED
     harness.add_account()
     monkeypatch.setattr(FakeClient, "_json", catalog, raising=False)
     monkeypatch.setattr(FakeClient, "models", ChatGPTClient.models)
     body = harness.client.get("/v1/models", headers=bearer(harness.api_key())).json()
+    assert paths == ["/backend-api/models?iim=false&include_icons=false&is_gizmo=false&merged=true"]
     data = body["data"]
-    # 和网页一样：Auto，主列表是每个系列最新的一个，旧版按版本号从新到旧，将下线的有日期
-    assert [m["id"] for m in data if not m["legacy"]] == ["auto", "gpt-6.3-astra-wm", "gpt-6.2-sol-wm",
-                                                         "gpt-6.1-terra-wm", "gpt-6-luna-wm"]
-    assert [m["title"] for m in data if m["legacy"]] == ["GPT-6.2 Astra", "GPT-6.2", "GPT-6 Astra", "GPT-6", "GPT-5.6 Sol"]
-    sol56 = next(m for m in data if m["id"] == "gpt-5.6-sol-wm")
-    assert sol56["retires"] == "2026-12-23"
-    # 档位：网页滑杆上的名字，5 档
-    astra = next(m for m in data if m["id"] == "gpt-6.3-astra-wm")
-    assert astra["thinking_efforts"] == ["min", "standard", "extended", "xhigh", "max"]
-    assert list(astra["effort_labels"].values()) == ["轻度", "中", "高", "极高", "最高"]
-    assert astra["default_effort"] == "min" and astra["short_title"] == "6.3 Astra"
-    # 没有预设名字的模型用通用的档位名，不用目录里的“标准 / 深度”
-    assert next(m for m in data if m["id"] == "gpt-6.2-astra-wm")["effort_labels"]["standard"] == "中"
-    # 旧目录的版本：滑杆是“即时 / 中 / 高”，跨两个模型；没开放的预设不算
-    old6 = next(m for m in data if m["title"] == "GPT-6")
-    assert old6["id"] == "gpt-6-thinking" and old6["thinking_efforts"] == ["standard", "extended"]
-    assert [(o["model"], o["effort"], o["label"]) for o in old6["options"]] == [
-        ("gpt-6-instant", "", "即时"), ("gpt-6-thinking", "standard", "中"), ("gpt-6-thinking", "extended", "高")]
-    # “默认”滑杆：前三档沿用旧目录 latest 的名字，模型名写 6.2 Sol；后两档是 6.3 Astra 自己的名字
-    assert [(o["model"], o["effort"], o["caption"], o["label"]) for o in body["slider"]] == [
-        ("gpt-6-luna-wm", "extended", "6.2 Sol", "即时"), ("gpt-6.2-sol-wm", "min", "6.2 Sol", "中"),
-        ("gpt-6.2-sol-wm", "standard", "6.2 Sol", "高"), ("gpt-6.3-astra-wm", "min", "6.3 Astra", "轻度"),
+    # 和网页一样：主列表是“默认”和每个系列最新的，旧版模型照网页的顺序，将下线的有日期
+    assert [(m["id"], m["title"]) for m in data if not m["legacy"]] == [
+        ("auto", "默认"), ("gpt-6.3-astra-wm", "GPT-6.3 Astra"), ("gpt-6-2-instant", "GPT-6.2 Sol"), ("gpt-6.1-terra-wm", "GPT-6.1 Terra")]
+    assert [m["title"] for m in data if m["legacy"]] == ["GPT-6.2 Sol Work", "GPT-6", "GPT-5.6 Sol"]
+    assert next(m for m in data if m["id"] == "gpt-5.6-sol-wm")["retires"] == "2026-12-23"
+    # “默认”：几个模型混在一条滑杆上，每一档上方写的是哪个模型
+    home = data[0]
+    assert home["range"] and body["slider"] == home["options"]
+    assert [(o["model"], o["effort"], o["caption"], o["label"]) for o in home["options"]] == [
+        ("gpt-6-2", "", "6.2 Sol", "即时"), ("gpt-6-2-thinking-wm", "standard", "6.2 Sol", "中"),
+        ("gpt-6-2-thinking-wm", "extended", "6.2 Sol", "高"), ("gpt-6.3-astra-wm", "min", "6.3 Astra", "轻度"),
         ("gpt-6.3-astra-wm", "standard", "6.3 Astra", "中")]
-    assert body["default"] == {"model": "gpt-6.3-astra-wm", "effort": "min"}
-    # 后台只能保存选择器里有的（模型、档位）
+    # 单独选 GPT-6.2 Sol：即时 / 中 / 高 / 极高 四档，没开放的那档不算
+    sol = next(m for m in data if m["title"] == "GPT-6.2 Sol")
+    assert [(o["model"], o["effort"], o["label"]) for o in sol["options"]] == [
+        ("gpt-6-2-instant", "", "即时"), ("gpt-6-2-thinking-wm", "standard", "中"),
+        ("gpt-6-2-thinking-wm", "extended", "高"), ("gpt-6-2-thinking-wm", "xhigh", "极高")]
+    # 6.3 Astra：五档，每一档都能选“快速”
+    astra = next(m for m in data if m["id"] == "gpt-6.3-astra-wm")
+    assert list(astra["effort_labels"].values()) == ["轻度", "中", "高", "极高", "最高"] and astra["short_title"] == "6.3 Astra"
+    assert astra["options"][0]["tiers"] == [{"id": "fast", "name": "快速", "description": "用量更高"}]
+    assert body["default"] == {"model": "gpt-6-2", "effort": ""}
+    # 后台只能保存选择器里有的（模型、档位）；快速只在能选的档位上
     harness.login()
     assert harness.admin("PUT", "/settings", json={"model_choice": ["gpt-6-instant", ""]}).status_code == 200
     assert harness.admin("PUT", "/settings", json={"model_choice": ["gpt-6-thinking", "max"]}).status_code == 400
+    assert harness.admin("PUT", "/settings", json={"model_choice": ["gpt-6-2-thinking-wm", "xhigh", "fast"]}).status_code == 400
+    saved = harness.admin("PUT", "/settings", json={"model_choice": ["gpt-6.3-astra-wm", "min", "fast"]}).json()
+    assert saved["model_choice"] == ["gpt-6.3-astra-wm", "min", "fast"]
     assert harness.admin("GET", "/models").json()["slider"][0]["label"] == "即时"
-    # 档位调到这个模型有的档位上：OpenAI 的 high 是“高”，xhigh 是“极高”，旧模型没有“极高”就用“高”
+    # 请求：档位调到这个模型有的档位上；写选择器一项的编号带档位时换成那一档的模型；快速只在能选的档位上
     seen = []
-    harness.upstream.scripts = [lambda payload, client: (seen.append(payload.get("thinking_effort")),
-                                                         frames(simple_turn(["好"])))[1]] * 3
-    for model, effort in (("gpt-6.3-astra-wm", "xhigh"), ("gpt-6.2-sol-wm", "high"), ("gpt-6-thinking", "xhigh")):
+    cases = (("gpt-6.3-astra-wm", "xhigh", None), ("gpt-6-thinking", "xhigh", None), ("gpt-6-2-instant", "high", None),
+             ("auto", "min", "priority"), ("gpt-6-2-instant", "", "fast"), (None, None, None))
+    harness.upstream.scripts = [lambda payload, client: (seen.append((payload["model"], payload.get("thinking_effort"),
+                                                                       payload.get("service_tier"))),
+                                                         frames(simple_turn(["好"])))[1]] * len(cases)
+    for model, effort, tier in cases:
         harness.client.post("/v1/chat/completions", headers=bearer(harness.api_key()), json={
-            "model": model, "reasoning_effort": effort, "messages": [{"role": "user", "content": "hi"}]})
-    assert seen == ["xhigh", "extended", "extended"]
+            "messages": [{"role": "user", "content": "hi"}],
+            **({"model": model} if model else {}), **({"reasoning_effort": effort} if effort else {}),
+            **({"service_tier": tier} if tier else {})})
+    assert seen == [("gpt-6.3-astra-wm", "xhigh", None), ("gpt-6-thinking", "extended", None),
+                    ("gpt-6-2-thinking-wm", "extended", None), ("gpt-6.3-astra-wm", "min", "fast"),
+                    ("gpt-6-2-instant", None, None), ("gpt-6.3-astra-wm", "min", "fast")]
 
 
 def test_max_handoff(harness):
