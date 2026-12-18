@@ -49,6 +49,30 @@ class AccountPool:
         self._clients: dict[str, tuple[str, Any]] = {}
         self._locks: dict[str, asyncio.Lock] = {}
         self._inflight: dict[str, int] = {}
+        self._usage: dict[str, dict[str, Any]] = {}
+        self._usage_locks: dict[str, asyncio.Lock] = {}
+
+    async def quota(self, account: dict[str, Any], force: bool = False) -> dict[str, Any]:
+        key = account["id"]
+        async with self._usage_locks.setdefault(key, asyncio.Lock()):
+            cached = self._usage.get(key)
+            if cached and now() - cached["checked"] < (3 if force else 60):
+                return cached
+            try:
+                async with asyncio.timeout(5):
+                    client = await self.client(account)
+                    result = await client.quota()
+            except (UpstreamError, TimeoutError, ValueError, TypeError, AttributeError):
+                result = {"checked": now(), "error": True}
+            self._usage[key] = result
+            return result
+
+    async def astra_caps(self) -> tuple[set[str], bool]:
+        accounts = self.usable()
+        results = await asyncio.gather(*(self.quota(a) for a in accounts))
+        capped = {a["id"] for a, usage in zip(accounts, results)
+                  if usage.get("astra") is False or int(self.store.setting("astra_until:" + a["id"], "0")) > now()}
+        return capped, bool(accounts) and len(capped) == len(accounts)
 
     # ---- 代理 ----
 

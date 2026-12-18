@@ -368,6 +368,47 @@
         compact ? null : h("td", { class: "right num" }, num(r.out_chars)))))));
   }
 
+  function modelCard(choice) {
+    const model = h("select", { disabled: true });
+    const effort = h("select", { disabled: true });
+    const status = h("span", { class: "hint" }, "正在读取模型");
+    const save = h("button", { class: "btn primary", disabled: true }, "保存");
+    const labels = { min: "轻度", standard: "标准", extended: "深度" };
+    api("GET", "/models").then(({ models }) => {
+      for (const m of models) model.append(h("option", { value: m.slug }, m.slug === "auto" ? m.title : (m.title || m.slug) + (m.slug.endsWith("-instant") ? " 即时" : "") + " · " + m.slug));
+      model.disabled = false;
+      const update = () => {
+        const current = models.find(m => m.slug === model.value);
+        effort.replaceChildren(h("option", { value: "" }, "模型默认"));
+        for (const e of current.efforts) effort.append(h("option", { value: e }, current.labels?.[e] || labels[e] || e));
+        effort.disabled = !current.efforts.length;
+        save.disabled = false;
+        status.textContent = "";
+      };
+      model.onchange = update;
+      effort.onchange = () => { status.textContent = ""; };
+      if (models.some(m => m.slug === choice[0])) {
+        model.value = choice[0];
+        update();
+        effort.value = choice[1];
+      } else {
+        model.selectedIndex = -1;
+        status.textContent = "当前默认模型暂不可用：" + choice[0];
+      }
+    }).catch(err => { status.textContent = err.message; });
+    save.onclick = async () => {
+      save.disabled = true;
+      try {
+        await api("PUT", "/settings", { model_choice: [model.value, effort.value] });
+        status.textContent = "已保存";
+      } catch (err) { status.textContent = err.message; }
+      finally { save.disabled = false; }
+    };
+    return h("div", { class: "card" },
+      h("div", { class: "card-head" }, h("h2", {}, "默认模型"), save),
+      h("div", { class: "card-body" }, field("模型", model), field("思考档位", effort), status));
+  }
+
   async function viewOverview(main) {
     const [data, settings, accounts, keys] = await Promise.all([
       api("GET", "/overview"), api("GET", "/settings"), api("GET", "/accounts"), api("GET", "/keys")]);
@@ -388,6 +429,7 @@
     main.append(h("div", { class: "card" },
       h("div", { class: "card-head" }, h("h2", {}, "最近的失败"), h("a", { href: "#/calls" }, "全部调用记录")),
       callsTable(data.recent_errors, true)));
+    main.append(modelCard(settings.model_choice));
     main.append(h("div", { class: "card" },
       h("div", { class: "card-head" }, h("h2", {}, "运行设置"), h("span", { class: "faint" }, "改这些要改环境变量后重启")),
       h("div", { class: "card-body" }, h("dl", { class: "kv" },
@@ -421,6 +463,35 @@
     return [text, h("span", { class: "sub" }, a.can_refresh ? (a.has_refresh_token ? "refresh token 自动续期" : "session token 自动续期") : "不能自动续期")];
   }
 
+  function quotaCell(a) {
+    const box = h("div");
+    const refresh = h("button", { class: "btn small", onclick: () => load(true) }, "刷新额度");
+    async function load(force) {
+      refresh.disabled = true;
+      refresh.textContent = "检测中…";
+      try {
+        const q = await api("GET", "/accounts/" + a.id + "/quota" + (force ? "?refresh=true" : ""));
+        if (q.error) throw new Error();
+        const rows = q.windows.map(w => {
+          const period = w.seconds === 604800 ? "每周" : w.seconds / 3600 + " 小时";
+          return h("div", {}, period + " 剩余 " + w.remaining + "%",
+            w.reset ? h("span", { class: "sub" }, dateText(w.reset, true) + " 重置") : null);
+        });
+        if (q.unlimited || q.balance != null) rows.push(h("div", {}, "额度 " + (q.unlimited ? "不限" : q.balance)));
+        if (typeof q.astra === "boolean") rows.push(h("div", {}, q.astra ? "Astra 可用" : "Astra 暂不可用"));
+        box.replaceChildren(...(rows.length ? rows : ["未提供额度"]));
+        box.title = "检测于 " + dateText(q.checked, true);
+      } catch {
+        box.replaceChildren("检测失败");
+      } finally {
+        refresh.disabled = false;
+        refresh.textContent = "刷新额度";
+      }
+    }
+    if (a.enabled) load(false);
+    return h("td", {}, box, refresh);
+  }
+
   async function viewAccounts(main) {
     await loadProxies();
     const data = await api("GET", "/accounts");
@@ -434,11 +505,12 @@
       return;
     }
     card.append(h("div", { class: "table-wrap" }, h("table", {},
-      h("thead", {}, h("tr", {}, h("th", {}, "账号"), h("th", {}, "套餐"), h("th", {}, "状态"), h("th", {}, "令牌"),
+      h("thead", {}, h("tr", {}, h("th", {}, "账号"), h("th", {}, "套餐"), h("th", {}, "剩余额度"), h("th", {}, "状态"), h("th", {}, "令牌"),
         h("th", {}, "出口"), h("th", { class: "right" }, "成功 / 失败"), h("th", {}, ""))),
       h("tbody", {}, state.accounts.map((a) => h("tr", {},
         h("td", {}, h("strong", {}, a.label || a.email || a.id), h("span", { class: "sub" }, a.email && a.label !== a.email ? a.email : a.id)),
         h("td", {}, a.plan ? h("span", { class: "tag" }, a.plan) : h("span", { class: "faint" }, "—")),
+        quotaCell(a),
         h("td", {}, accountStatus(a), a.status_note ? h("span", { class: "sub", title: a.status_note }, a.status_note.slice(0, 60)) : null),
         h("td", {}, tokenCell(a)),
         h("td", {}, proxyLabel(a.proxy)),

@@ -121,7 +121,9 @@ class AnswerAssembler:
         elif kind == "error":
             error = raw.get("error")
             message = error.get("message") if isinstance(error, dict) else error
-            out.append(Event("error", {"code": "upstream", "message": str(message or "上游返回错误")[:500]}))
+            code = error.get("code") if isinstance(error, dict) else raw.get("code")
+            out.append(Event("error", {"code": "upstream", "upstream_code": code,
+                                       "message": str(message or "上游返回错误")[:500]}))
 
     def _admit(self, step: Step) -> None:
         """新出现的消息算不算这一轮的。"""

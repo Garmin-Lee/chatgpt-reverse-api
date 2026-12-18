@@ -12,6 +12,7 @@ STATUS = {
     "not_found": 404,
     "gone": 410,               # 会话、文件已经不在了
     "rate_limited": 429,
+    "model_quota": 429,
     "bad_request": 400,
     "no_account": 503,
     "account_unavailable": 409,
@@ -89,8 +90,17 @@ def from_response(status: int, text: str, headers: dict[str, str] | None = None,
     code = ""
     if isinstance(body, dict) and isinstance(body.get("detail"), dict):
         code = str(body["detail"].get("code") or "")
+    if isinstance(body, dict):
+        inner = body.get("error") or body
+        if isinstance(inner, dict):
+            code = code or str(inner.get("code") or "")
+    if code in MODEL_CAP_CODES:
+        return UpstreamError("model_quota", prefix + detail, status=status, retry_after=retry_after)
     if status == 429 or code.endswith("cap_exceeded") or "rate_limit" in code:
         return UpstreamError("rate_limited", prefix + "额度用完或请求太频繁：" + detail, status=status, retry_after=retry_after, detail=detail)
     if 400 <= status < 500:
         return UpstreamError("bad_request", prefix + "请求不被接受（HTTP %d）：%s" % (status, detail), status=status, detail=detail)
     return UpstreamError("upstream", prefix + "上游出错（HTTP %d）：%s" % (status, detail), status=status, detail=detail)
+
+
+MODEL_CAP_CODES = {"model_cap_exceeded", "model_quota_exceeded", "model_usage_limit_exceeded"}

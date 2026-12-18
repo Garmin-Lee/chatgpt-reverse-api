@@ -157,6 +157,56 @@ def test_switches_account_when_rate_limited(harness):
     assert harness.store.account(second["id"])["success"] == 1
 
 
+def test_account_quota_and_sol(harness, monkeypatch):
+    from conftest import FakeClient
+    from cra.upstream.client import ChatGPTClient
+    calls = []
+    async def usage(self, *args, **kwargs):
+        calls.append(1)
+        return {"email": "secret", "credits": {"balance": 0},
+                "rate_limit": {"primary_window": {"limit_window_seconds": 18000, "used_percent": 21},
+                               "secondary_window": {"limit_window_seconds": 604800, "used_percent": 100}},
+                "model_usage": {"gpt-6-astra": {"available": False}}}
+    monkeypatch.setattr(FakeClient, "_json", usage, raising=False)
+    monkeypatch.setattr(FakeClient, "quota", ChatGPTClient.quota)
+    account = harness.add_account()
+    url = "/accounts/" + account["id"] + "/quota"
+    assert harness.client.get("/admin/api" + url).status_code == 401
+    harness.login()
+    quota = harness.admin("GET", url).json()
+    assert [w["remaining"] for w in quota["windows"]] == [79, 0]
+    assert quota["balance"] == 0 and "email" not in quota
+    harness.store.set_setting("model_choice", '["gpt-6.3-astra-wm","min"]')
+    headers = bearer(harness.api_key())
+    sol = "gpt-6.2-sol-wm"
+    assert harness.client.get("/v1/models/default?fallback_model=" + sol, headers=headers).json()["model"] == sol
+    harness.client.post("/api/chat", headers=headers, json={"text": "x", "fallback_model": sol})
+    assert harness.upstream.payloads[-1][1]["model"] == sol
+    assert len(calls) == 1
+
+
+def test_astra_cap_and_recovery(harness):
+    accounts = [harness.add_account(f"test{i}@example.com") for i in range(4)]
+    headers = bearer(harness.api_key())
+    def capped(payload, client):
+        raise UpstreamError("model_quota", "cap", retry_after=600)
+    def answer(payload, client):
+        return frames(simple_turn(["好了"]))
+    harness.upstream.scripts = [capped] * 4 + [answer] * 3
+    body = {"model": "gpt-6.3-astra-wm", "reasoning_effort": "min", "messages": [{"role": "user", "content": "x"}]}
+    result = harness.client.post("/v1/chat/completions", headers=headers, json=body)
+    assert result.json()["model"] == "gpt-6-2-instant"
+    sent = harness.upstream.payloads
+    assert len({a for a, _ in sent[:4]}) == 4
+    assert all(p["thinking_effort"] == "min" for _, p in sent[:4])
+    assert "thinking_effort" not in sent[-1][1]
+    harness.client.post("/api/chat", headers=headers, json={"model": body["model"], "text": "x", "account": accounts[0]["id"]})
+    assert sent[-1][0] == accounts[0]["id"] and sent[-1][1]["model"] == "gpt-6-2-instant"
+    harness.store.set_setting("astra_until:" + accounts[1]["id"], "0")
+    result = harness.client.post("/v1/chat/completions", headers=headers, json=body)
+    assert result.json()["model"] == body["model"] and sent[-1][0] == accounts[1]["id"]
+
+
 def test_error_after_output_is_reported_in_stream(harness):
     harness.add_account()
 
@@ -173,6 +223,21 @@ def test_error_after_output_is_reported_in_stream(harness):
     events = sse_events(body)
     assert any("content_blocked" in d for _, d in events)
     assert events[-1][1] == "[DONE]"
+
+
+def test_saved_model_is_shared_and_explicit_model_wins(harness):
+    harness.add_account()
+    harness.login()
+    headers = bearer(harness.api_key())
+    choice = ["gpt-test", ""]
+    assert harness.admin("PUT", "/settings", json={"model_choice": choice}).json()["model_choice"] == choice
+    assert harness.admin("PUT", "/settings", json={"model_choice": ["gpt-test", "min"]}).status_code == 400
+    assert harness.client.get("/v1/models/default", headers=headers).json()["model"] == "gpt-test"
+    harness.client.post("/api/chat", headers=headers, json={"text": "x"})
+    body = {"messages": [{"role": "user", "content": "x"}]}
+    harness.client.post("/v1/chat/completions", headers=headers, json=body)
+    harness.client.post("/v1/chat/completions", headers=headers, json={**body, "model": "auto"})
+    assert [p["model"] for _, p in harness.upstream.payloads] == ["gpt-test", "gpt-test", "auto"]
 
 
 def test_models(harness):

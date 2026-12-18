@@ -17,14 +17,15 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from ..protocol.media import EXTENSIONS, sniff_mime
-from ..service import ChatOutcome, ChatRequest, run_chat
+from ..service import ASTRA, INSTANT, SOL, ChatOutcome, ChatRequest, run_chat
 from ..upstream.errors import UpstreamError
 from ..upstream.payload import OutgoingMessage
 from .common import (ApiError, Caller, CallLog, chain_first, close_quietly, ctx_of, error_body, read_json, require_key, sse,
                      upstream_response, with_heartbeat)
 
+from .common import model_catalog, model_choice
+
 router = APIRouter()
-MODELS_TTL = 300
 ROLE_MAP = {"system": "system", "developer": "system", "user": "user", "assistant": "assistant", "tool": "user", "function": "user"}
 
 
@@ -115,11 +116,12 @@ async def chat_completions(request: Request, caller: Caller = Depends(require_ke
     body = await read_json(request)
     messages, in_chars = await convert_messages(body.get("messages"), allow_remote=ctx.settings.allow_remote_images,
                                                 limit=ctx.settings.max_upload_mb * 1024 * 1024)
-    model = str(body.get("model") or "auto")
+    model, effort = model_choice(ctx, body.get("model"), _effort(body))
     stream = bool(body.get("stream"))
     include_usage = bool((body.get("stream_options") or {}).get("include_usage")) if isinstance(body.get("stream_options"), dict) else False
     want_reasoning = bool(body.get("include_reasoning"))
-    req = ChatRequest(messages=messages, model=model, temporary=body.get("store") is not True, effort=_effort(body),
+    req = ChatRequest(messages=messages, model=model, temporary=body.get("store") is not True, effort=effort,
+                      fallback_model=body.get("fallback_model"),
                       reasoning=want_reasoning)
     log = CallLog(request, caller, "chat.completions", model=model, stream=stream, in_chars=in_chars)
     outcome = ChatOutcome()
@@ -137,6 +139,7 @@ async def chat_completions(request: Request, caller: Caller = Depends(require_ke
         log.finish(ok=False, http_status=exc.http_status, error_code=exc.code, account_id=outcome.account_id)
         return upstream_response(exc)
 
+    model = log.values["model"] = outcome.model or model
     if not stream:
         text_parts: list[str] = []
         reasoning_parts: list[str] = []
@@ -221,20 +224,17 @@ def _apply(parts: list[str], data: dict[str, Any]) -> None:
     parts.append(data.get("delta") or "")
 
 
+@router.get("/v1/models/default")
+async def current_default(request: Request, caller: Caller = Depends(require_key)):
+    model, effort = model_choice(ctx_of(request))
+    if model == ASTRA and (await ctx_of(request).pool.astra_caps())[1]:
+        model = SOL if request.query_params.get("fallback_model") == SOL else INSTANT
+        effort = ""
+    return {"model": model, "effort": effort}
+
+
 @router.get("/v1/models")
 async def list_models(request: Request, caller: Caller = Depends(require_key)):
-    ctx = ctx_of(request)
-    stamp, cached = ctx.models_cache
-    if not cached or time.time() - stamp > MODELS_TTL:
-        models: list[dict[str, Any]] = []
-        try:
-            account = ctx.pool.pick()
-            client = await ctx.pool.client(account)
-            models = await client.models()
-        except UpstreamError:
-            models = []
-        if models:
-            ctx.models_cache = (time.time(), models)
-            cached = models
-    slugs = ["auto"] + [m["slug"] for m in cached if m["slug"] != "auto"]
-    return {"object": "list", "data": [{"id": s, "object": "model", "created": 0, "owned_by": "chatgpt-web"} for s in slugs]}
+    models = await model_catalog(ctx_of(request))
+    return {"object": "list", "data": [{"id": m["slug"], "object": "model", "created": 0,
+            "owned_by": "chatgpt-web", "thinking_efforts": m["efforts"]} for m in models]}

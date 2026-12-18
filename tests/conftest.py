@@ -88,6 +88,10 @@ class FakeClient:
     async def account_info(self) -> dict[str, Any]:
         return {"email": "checked@example.com", "plan": "plus", "default_model": "gpt-test"}
 
+    async def quota(self):
+        import time
+        return {"checked": int(time.time()), "windows": [], "astra": True}
+
     async def models(self) -> list[dict[str, Any]]:
         return [{"slug": "gpt-test", "title": "GPT Test"}, {"slug": "auto", "title": "Auto"}]
 

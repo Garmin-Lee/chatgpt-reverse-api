@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import hmac
 import re
 import secrets
@@ -21,7 +22,7 @@ from ..protocol.proof import timezone_info
 from ..store import now
 from ..upstream.auth import OAUTH_CLIENTS, TokenRefreshError, refresh_access_token, refresh_from_session
 from ..upstream.errors import UpstreamError
-from .common import ApiError, client_ip, ctx_of, read_json, upstream_response
+from .common import ApiError, client_ip, ctx_of, model_catalog, model_choice, read_json, upstream_response
 
 router = APIRouter(prefix="/admin/api")
 COOKIE = "cra_admin"
@@ -258,6 +259,15 @@ async def refresh_account(request: Request, account_id: str):
     return {"account": _account_view(account)}
 
 
+@router.get("/accounts/{account_id}/quota", dependencies=[Depends(require_admin)])
+async def account_quota(request: Request, account_id: str, refresh: bool = False):
+    ctx = ctx_of(request)
+    account = ctx.store.account(account_id)
+    if not account:
+        raise ApiError(404, "not_found", "没有这个账号")
+    return await ctx.pool.quota(account, refresh)
+
+
 @router.post("/accounts/{account_id}/check", dependencies=[Depends(require_admin)])
 async def check_account(request: Request, account_id: str):
     ctx = ctx_of(request)
@@ -430,11 +440,17 @@ async def test_direct(request: Request):
 
 # ---- 设置 ----
 
+@router.get("/models", dependencies=[Depends(require_admin)])
+async def available_models(request: Request):
+    return {"models": await model_catalog(ctx_of(request))}
+
+
 @router.get("/settings", dependencies=[Depends(require_admin)])
 async def settings_view(request: Request):
     ctx = ctx_of(request)
     s = ctx.settings
     return {
+        "model_choice": model_choice(ctx),
         "default_proxy": _public_proxy_ref(ctx.store.setting("default_proxy", "")),
         "env_proxy": mask_proxy(s.default_proxy),
         "impersonate": s.impersonate,
@@ -451,6 +467,13 @@ async def settings_view(request: Request):
 async def settings_update(request: Request):
     ctx = ctx_of(request)
     body = await read_json(request)
+    if "model_choice" in body:
+        choice = body["model_choice"]
+        if not isinstance(choice, list) or len(choice) != 2 or not all(isinstance(v, str) for v in choice):
+            raise ApiError(400, "bad_model", "请指定模型和档位")
+        if not any(m["slug"] == choice[0] and choice[1] in ["", *m["efforts"]] for m in await model_catalog(ctx)):
+            raise ApiError(400, "bad_model", "当前账号不支持这个模型或档位")
+        ctx.store.set_setting("model_choice", json.dumps(choice))
     if "default_proxy" in body:
         ctx.store.set_setting("default_proxy", _proxy_ref(ctx, body["default_proxy"]))
         for account in ctx.store.accounts():

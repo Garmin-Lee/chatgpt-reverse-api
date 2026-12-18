@@ -203,7 +203,7 @@ Authorization: Bearer sk-cra-xxxxxxxx
 | `model` | 网页版的模型名，`auto` 表示用账号的默认模型。可用的名字见 `/v1/models` |
 | `stream` | 流式（SSE）；`stream_options.include_usage` 为 true 时最后多一个带 `usage` 的块 |
 | `store` | 默认 `false`：用临时会话，不留在账号的聊天记录里。设为 `true` 用正常会话 |
-| `reasoning_effort` / `reasoning.effort` | `high`、`xhigh`、`extended` 都表示网页版的“扩展思考”；其余用默认的标准思考 |
+| `reasoning_effort` / `reasoning.effort` | 可选档位见模型列表的 `thinking_efforts`。轻度为 `min`，标准为 `standard`，深度为 `extended`，兼容 `high` 和 `xhigh` |
 | `include_reasoning` | 为 true 时把网页版的思考摘要放在 `reasoning_content`（流式在 delta 里） |
 
 - `messages` 里的 `system` / `developer` / `user` / `assistant` 原样转给网页版；`tool` 消息会作为用户消息转过去（网页版不支持外部函数调用）。
@@ -214,7 +214,11 @@ Authorization: Bearer sk-cra-xxxxxxxx
 
 #### `GET /v1/models`
 
-返回网页版这个账号可用的模型（第一项是 `auto`）。
+汇总可用账号的模型和档位。管理后台总览可以保存默认模型和档位，两个对话接口省略模型或传 `default` 即使用该设置。显式传 `auto` 由上游选择。用 `GET /v1/models/default` 查询当前默认值。
+
+请求 `gpt-6.3-astra-wm` 时，收到明确的模型额度耗尽错误会记住该账号的恢复时间（缺省 15 分钟）。新会话优先使用还有额度的账号，全部可用账号额度耗尽后改用 `gpt-6-2-instant`。绑定账号的会话和附件只在原账号使用，其他账号还有额度时返回原账号限额错误。已开始输出的请求不重放。
+
+管理后台「账号」按账号读取 5 小时、每周等实际用量窗口、重置时间、余额和 Astra 可用状态。数据在内存缓存 60 秒，支持逐行刷新。上游没有返回的额度不推算。Astra 调度优先参考模型可用状态，通用窗口用量不直接当成模型限额。两个对话接口可指定 `fallback_model: "gpt-6.2-sol-wm"` 改用 Sol 兜底，查询默认模型时可传同名查询参数。
 
 ### 原生接口
 
@@ -246,7 +250,7 @@ Authorization: Bearer sk-cra-xxxxxxxx
 | `parent_message_id` | 接在哪条消息后面；不带时用会话当前的最后一条 |
 | `account` | 会话 / 文件所在的账号。带了 `conversation_id` 或 `files` 时必填；新会话不带则自动挑一个 |
 | `temporary` | `true` 用临时会话 |
-| `effort` | `extended` 用扩展思考 |
+| `effort` | 传该模型支持的思考档位，如 `min`、`standard` 或 `extended` |
 | `reasoning` | `true` 时推送思考摘要（`reasoning` 事件） |
 
 返回 `text/event-stream`，事件依次可能有：

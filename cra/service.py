@@ -9,17 +9,22 @@ from typing import Any, AsyncIterator
 from .pool import AccountPool
 from .protocol.answer import AnswerAssembler, Event
 from .protocol.document import ConversationDocument
-from .upstream.errors import UpstreamError
+from .upstream.errors import MODEL_CAP_CODES, UpstreamError
+from .store import now
 from .upstream.payload import Attachment, OutgoingMessage, conversation_payload
 
 log = logging.getLogger("cra.chat")
 MAX_SWITCHES = 3
+ASTRA = "gpt-6.3-astra-wm"
+INSTANT = "gpt-6-2-instant"
+SOL = "gpt-6.2-sol-wm"
 
 
 @dataclass
 class ChatRequest:
     messages: list[OutgoingMessage]
     model: str = "auto"
+    fallback_model: str = INSTANT
     conversation_id: str = ""
     parent_message_id: str = ""
     account_id: str = ""
@@ -38,6 +43,7 @@ class ChatOutcome:
     message_id: str = ""
     title: str = ""
     out_chars: int = 0
+    model: str = ""
     end_turn: bool = False
     error: UpstreamError | None = None
     extra: dict[str, Any] = field(default_factory=dict)
@@ -54,7 +60,18 @@ async def run_chat(pool: AccountPool, req: ChatRequest, outcome: ChatOutcome | N
     tried: set[str] = set()
     refreshed: set[str] = set()
     while True:
-        account = pool.pick(req.account_id, exclude=tried)
+        model = req.model
+        excluded = tried.copy()
+        if model == ASTRA:
+            capped, exhausted = await pool.astra_caps()
+            if exhausted:
+                model = SOL if req.fallback_model == SOL else INSTANT
+            elif req.account_id in capped:
+                raise UpstreamError("rate_limited", "原会话账号的模型额度已用完")
+            else:
+                excluded.update(capped)
+        account = pool.pick(req.account_id, exclude=excluded)
+        outcome.model = model
         account_id = account["id"]
         outcome.account_id = account_id
         emitted = False
@@ -74,8 +91,8 @@ async def run_chat(pool: AccountPool, req: ChatRequest, outcome: ChatOutcome | N
                     raise UpstreamError("gone", "这个会话里没有消息")
             messages = await _materialize(client, req.messages)
             payload = conversation_payload(
-                messages, model=req.model, conversation_id=req.conversation_id, parent_message_id=parent,
-                temporary=req.temporary, effort=req.effort, timezone_name=pool.settings.timezone,
+                messages, model=model, conversation_id=req.conversation_id, parent_message_id=parent,
+                temporary=req.temporary, effort=req.effort if model == req.model else "", timezone_name=pool.settings.timezone,
             )
             assembler = AnswerAssembler(reasoning=req.reasoning)
             async with contextlib.aclosing(client.stream_conversation(payload)) as stream:
@@ -94,9 +111,12 @@ async def run_chat(pool: AccountPool, req: ChatRequest, outcome: ChatOutcome | N
                         elif event.kind == "title":
                             outcome.title = event.data["title"]
                         elif event.kind == "error":
+                            if event.data.get("upstream_code") in MODEL_CAP_CODES:
+                                raise UpstreamError("model_quota", event.data["message"])
                             raise UpstreamError(event.data.get("code") or "upstream", event.data.get("message") or "上游返回错误")
                         elif event.kind == "finish":
                             continue   # 下面统一处理
+                        emitted = True
                         yield event
                     if assembler.finished:
                         break
@@ -116,6 +136,7 @@ async def run_chat(pool: AccountPool, req: ChatRequest, outcome: ChatOutcome | N
                     outcome.title = outcome.title or str(doc.get("title") or "")
             pool.report_ok(account_id)
             yield Event("finish", {
+                "model": model,
                 "conversation_id": outcome.conversation_id,
                 "message_id": outcome.message_id,
                 "account": account_id,
@@ -125,6 +146,13 @@ async def run_chat(pool: AccountPool, req: ChatRequest, outcome: ChatOutcome | N
             })
             return
         except UpstreamError as exc:
+            if exc.code == "model_quota":
+                if model == ASTRA:
+                    pool.store.set_setting("astra_until:" + account_id, str(now() + (exc.retry_after or 900)))
+                    if not emitted:
+                        continue
+                outcome.error = UpstreamError("rate_limited", exc.message, retry_after=exc.retry_after)
+                raise outcome.error from exc
             if exc.code == "unauthorized" and account_id not in refreshed and not emitted and (account["refresh_token"] or account["session_token"]):
                 refreshed.add(account_id)
                 try:

@@ -79,8 +79,12 @@ class OutgoingMessage:
 
 
 def normalize_effort(value: Any) -> str:
-    """思考档位。网页版只认扩展思考（extended），其余就是默认的标准思考（不传）。"""
+    """保留网页版的原生档位和已有高档别名。"""
     text = str(value or "").strip().lower()
+    if text in ("min", "light", "minimal"):
+        return "min"
+    if text == "standard":
+        return text
     if text in ("extended", "high", "xhigh", "max"):
         return "extended"
     return ""

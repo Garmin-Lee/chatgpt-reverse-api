@@ -329,7 +329,7 @@ def test_error_mapping():
     limited = from_response(429, json.dumps({"detail": {"code": "x", "message": "slow down", "clears_in": 120}}))
     assert limited.code == "rate_limited" and limited.retry_after == 120 and limited.switchable
     capped = from_response(400, json.dumps({"detail": {"code": "model_cap_exceeded", "message": "cap"}}))
-    assert capped.code == "rate_limited"
+    assert capped.code == "model_quota" and capped.http_status == 429
     assert from_response(404, "").http_status == 404
     assert from_response(500, "oops").code == "upstream"
     assert from_response(418, "teapot").code == "bad_request"

@@ -32,6 +32,34 @@ class Context:
     models_cache: tuple[float, list[dict[str, Any]]] = (0.0, [])
 
 
+async def model_catalog(ctx: Context) -> list[dict[str, Any]]:
+    stamp, cached = ctx.models_cache
+    if cached and time.time() - stamp < 300:
+        return cached
+    models = {"auto": {"slug": "auto", "title": "账号默认", "efforts": []}}
+    for account in ctx.pool.usable():
+        try:
+            client = await ctx.pool.client(account)
+            for item in await client.models():
+                current = models.setdefault(item["slug"], {**item, "efforts": []})
+                for effort in item.get("efforts", []):
+                    if effort not in current["efforts"]:
+                        current["efforts"].append(effort)
+        except UpstreamError:
+            continue
+    if len(models) > 1:
+        cached = list(models.values())
+        ctx.models_cache = (time.time(), cached)
+    return cached or list(models.values())
+
+
+def model_choice(ctx: Context, model: Any = None, effort: str = "") -> tuple[str, str]:
+    if model and model != "default":
+        return str(model), effort
+    saved = json.loads(ctx.store.setting("model_choice", '["auto", ""]'))
+    return saved[0], effort or saved[1]
+
+
 class ApiError(Exception):
     def __init__(self, status: int, code: str, message: str) -> None:
         super().__init__(message)

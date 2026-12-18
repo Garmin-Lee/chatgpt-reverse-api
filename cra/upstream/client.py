@@ -421,11 +421,34 @@ class ChatGPTClient:
                 ]
         return info
 
+    async def quota(self) -> dict[str, Any]:
+        path = "/backend-api/wham/usage"
+        data = await self._json("GET", path, where="usage", route=path)
+        limits = data.get("rate_limit") or {}
+        windows = []
+        for key in ("primary_window", "secondary_window"):
+            w = limits.get(key) or {}
+            if isinstance(w.get("used_percent"), (int, float)) and w.get("limit_window_seconds"):
+                windows.append({"seconds": int(w["limit_window_seconds"]),
+                                "remaining": max(0, min(100, 100 - w["used_percent"])),
+                                "reset": int(w.get("reset_at") or 0)})
+        credits = data.get("credits") or {}
+        astra = (data.get("model_usage") or {}).get("gpt-6-astra") or {}
+        return {"windows": windows, "balance": credits.get("balance"),
+                "unlimited": bool(credits.get("unlimited")), "astra": astra.get("available"),
+                "checked": int(time.time())}
+
     async def models(self) -> list[dict[str, Any]]:
         data = await self._json("GET", "/backend-api/models?history_and_training_disabled=false", where="模型列表",
                                 route="/backend-api/models")
         out = []
         for item in data.get("models") or []:
             if isinstance(item, dict) and item.get("slug"):
-                out.append({"slug": str(item["slug"]), "title": str(item.get("title") or item["slug"])})
+                efforts = [e["thinking_effort"] for e in item.get("thinking_efforts") or []
+                           if isinstance(e, dict) and e.get("thinking_effort")]
+                if item["slug"] == "gpt-6.3-astra-wm" and "min" not in efforts:
+                    efforts.insert(0, "min")
+                out.append({"slug": str(item["slug"]), "title": str(item.get("title") or item["slug"]),
+                            "efforts": efforts, "labels": {e["thinking_effort"]: e.get("short_label")
+                                for e in item.get("thinking_efforts") or [] if isinstance(e, dict) and e.get("thinking_effort")}})
         return out

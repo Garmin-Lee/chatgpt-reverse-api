@@ -18,6 +18,7 @@ from ..protocol.media import sniff_mime
 from ..service import ChatOutcome, ChatRequest, run_chat
 from ..upstream.errors import UpstreamError
 from ..upstream.payload import Attachment, OutgoingMessage
+from .common import model_choice
 from .common import (
     ApiError,
     Caller,
@@ -92,15 +93,16 @@ async def chat(request: Request, caller: Caller = Depends(require_key)):
     parent = str(body.get("parent_message_id") or "")
     if parent and not CONVERSATION_ID.match(parent):
         raise ApiError(400, "bad_parent", "parent_message_id 不对")
-    model = str(body.get("model") or "auto")
+    model, effort = model_choice(ctx, body.get("model"), str(body.get("effort") or ""))
     req = ChatRequest(
         messages=[OutgoingMessage(role="user", text=text, attachments=attachments)],
         model=model,
+        fallback_model=body.get("fallback_model"),
         conversation_id=conversation_id,
         parent_message_id=parent,
         account_id=account_id,
         temporary=bool(body.get("temporary")),
-        effort=str(body.get("effort") or ""),
+        effort=effort,
         reasoning=bool(body.get("reasoning")),
         regenerate=bool(body.get("regenerate")) and bool(conversation_id and parent),
     )
@@ -115,6 +117,7 @@ async def chat(request: Request, caller: Caller = Depends(require_key)):
         log.finish(ok=False, http_status=exc.http_status, error_code=exc.code, account_id=outcome.account_id)
         return upstream_response(exc)
 
+    log.values["model"] = outcome.model or model
     async def produce():
         beat = with_heartbeat(chain_first([first] if first else [], events))
         try:
