@@ -47,7 +47,7 @@ async def _catalog(ctx: Context) -> list[dict[str, Any]]:
         cached = []
     if cached and time.time() - stamp < 300:
         return cached
-    models = {"auto": {"slug": "auto", "title": "账号默认", "efforts": []}}
+    models = {"auto": {"slug": "auto", "title": "Auto", "efforts": []}}
     slots = asyncio.Semaphore(4)
 
     async def fetch(account):

@@ -170,6 +170,7 @@ def test_model_picker_presets(harness, monkeypatch):
     monkeypatch.setattr(FakeClient, "_json", catalog, raising=False)
     monkeypatch.setattr(FakeClient, "models", ChatGPTClient.models)
     data = harness.client.get("/v1/models", headers=bearer(harness.api_key())).json()["data"]
+    assert data[0]["id"] == "auto" and data[0]["title"] == "Auto"
     assert [p["label"] for p in data[1]["presets"]] == ["即时"]
     assert data[2]["thinking_efforts"] == ["min", "standard", "max"]
     assert data[2]["effort_labels"]["max"] == "最高"
