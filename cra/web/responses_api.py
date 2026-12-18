@@ -183,6 +183,22 @@ async def parse_input(request: Request, caller: Caller, body: dict[str, Any], pr
     return out
 
 
+def _file_hint(ext: Any, ptype: Any) -> dict[str, Any] | None:
+    """input_image / input_file 上的 chatgpt 扩展 {mime, width, height, size, name}：图片要有宽高才算数。"""
+    if not isinstance(ext, dict) or not isinstance(ext.get("mime"), str) or "/" not in ext["mime"]:
+        return None
+    try:
+        width, height, size = int(ext.get("width") or 0), int(ext.get("height") or 0), int(ext.get("size") or 0)
+    except (TypeError, ValueError):
+        return None
+    image = ptype == "input_image" or ext["mime"].startswith("image/")
+    if image and (width <= 0 or height <= 0 or width > 20000 or height > 20000):
+        return None
+    name = str(ext.get("name") or "file")[:120] or "file"
+    return {"name": name, "mime": ext["mime"][:100], "size": max(0, size), "width": width if image else 0,
+            "height": height if image else 0}
+
+
 async def _attach(request: Request, caller: Caller, message: OutgoingMessage, part: dict[str, Any], out: ParsedInput,
                   limit: int) -> dict[str, Any]:
     ctx = ctx_of(request)
@@ -192,10 +208,16 @@ async def _attach(request: Request, caller: Caller, message: OutgoingMessage, pa
         if not FILE_ID.match(file_id):
             raise ApiError(400, "bad_file_id", "文件编号不对：" + file_id[:80])
         row = ctx.store.file(file_id)
+        hint = _file_hint(part.get("chatgpt"), ptype)
         if row and row["key_id"] == caller.key_id and (row["width"] or not row["mime"].startswith("image/")):
             message.attachments.append(Attachment(file_id=file_id, name=row["filename"] or "file", mime=row["mime"],
                                                   size=row["bytes"], width=row["width"], height=row["height"]))
             if row["account_id"]:
+                out.accounts.add(row["account_id"])
+        elif hint:
+            # 调用方自己知道尺寸和类型（以前传过的文件）：直接用，不用为了量尺寸再下载一次
+            message.attachments.append(Attachment(file_id=file_id, **hint))
+            if row and row["key_id"] == caller.key_id and row["account_id"]:
                 out.accounts.add(row["account_id"])
         else:
             if row and row["key_id"] == caller.key_id and row["account_id"]:

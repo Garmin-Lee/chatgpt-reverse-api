@@ -386,6 +386,12 @@ def test_files(harness):
     post(harness, key, {"input": [{"role": "user", "content": [{"type": "input_image", "file_id": "file-unknown000001"}]}]})
     parts = harness.upstream.payloads[-1][1]["messages"][-1]["content"]["parts"]
     assert parts[0]["width"] == 4 and parts[0]["height"] == 5
+    # 调用方带上尺寸提示（chatgpt 扩展）：直接用，不再下载
+    harness.upstream.files.pop("file-unknown000001")
+    post(harness, key, {"input": [{"role": "user", "content": [{"type": "input_image", "file_id": "file-unknown000001",
+                                                              "chatgpt": {"mime": "image/jpeg", "width": 7, "height": 8, "size": 99}}]}]})
+    parts = harness.upstream.payloads[-1][1]["messages"][-1]["content"]["parts"]
+    assert parts[0]["width"] == 7 and parts[0]["height"] == 8 and parts[0]["size_bytes"] == 99
     # 直接给图片内容：发送前传上去
     import base64
     post(harness, key, {"input": [{"role": "user", "content": [

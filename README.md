@@ -286,7 +286,7 @@ curl http://127.0.0.1:8080/v1/responses \
 
 | 字段 | 说明 |
 | --- | --- |
-| `input` | 字符串，或消息数组：内容可以是 `input_text`、`input_image`（`file_id`，或 `image_url` 写 data URL）、`input_file`（`file_id` / `file_data` / `file_url`）。`function_call_output` 作为用户消息转过去 |
+| `input` | 字符串，或消息数组：内容可以是 `input_text`、`input_image`（`file_id`，或 `image_url` 写 data URL）、`input_file`（`file_id` / `file_data` / `file_url`）。`function_call_output` 作为用户消息转过去。`input_image` / `input_file` 用的不是经过这个接口传的文件时，可以带 `chatgpt: {mime, width, height, size, name}`，服务就不用为了量尺寸再下载一次 |
 | `instructions` | 作为 system 消息放在这一次最前面（接着问时不会自动带上上一次的） |
 | `model`、`reasoning.effort` | 同 `/v1/chat/completions`：不传或传 `default` 用后台设置，`auto` 由上游选择；档位见上面 `reasoning_effort` 一行 |
 | `previous_response_id` | 接在那个回答后面问（同一段网页版会话、同一个账号） |

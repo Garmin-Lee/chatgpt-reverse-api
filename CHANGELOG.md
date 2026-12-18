@@ -1,5 +1,9 @@
 # 更新日志
 
+## v0.3.1 · 2026-12-18
+
+- Responses 接口的 `input_image` / `input_file` 可以带 `chatgpt: {mime, width, height, size, name}`：用以前传过、服务里没有记录的文件时，给了尺寸和类型就直接用，不再为了量尺寸下载一次。图片要有宽高才算数。
+
 ## v0.3.0 · 2026-12-18
 
 ### 新增：Responses 接口
