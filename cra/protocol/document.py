@@ -130,7 +130,10 @@ class ConversationDocument:
         """after：提问之前会话停在的那条消息（新会话传空）。
         after 在会话里找不到时（比如记错了），退而求其次：当前这一支上最后一句 since 之后的提问。"""
         question = self._find_question(after, since)
-        if not question:
+        return self.turn_for_question(question)
+
+    def turn_for_question(self, question: str) -> TurnResult:
+        if question not in self.mapping or not self._is_user(question):
             return TurnResult("none", title=self.title)
         nodes = self._walk_answer(question)
         text_parts: list[str] = []

@@ -369,44 +369,93 @@
   }
 
   function modelCard(choice) {
-    const model = h("select", { disabled: true });
-    const effort = h("select", { disabled: true });
-    const status = h("span", { class: "hint" }, "正在读取模型");
+    const menu = h("select", { "aria-label": "选择模型", disabled: true });
+    const value = h("strong", { "aria-live": "polite" }, "正在读取模型");
+    const caption = h("span", {});
+    const status = h("span", { class: "hint", role: "status" });
     const save = h("button", { class: "btn primary", disabled: true }, "保存");
-    const labels = { min: "轻度", standard: "标准", extended: "深度" };
+    const reset = h("button", { type: "button", title: "恢复已保存的设置", "aria-label": "恢复已保存的设置", disabled: true }, "↺");
+    const track = h("input", { type: "range", min: "0", step: "1", "aria-label": "推理强度" });
+    const fill = h("i", {}), dots = h("div", { class: "ticks" });
+    const rail = h("div", { class: "effort-rail", hidden: true }, fill, dots, track);
+    const mode = h("button", { type: "button", title: "快捷选择", "aria-label": "快捷选择", disabled: true },
+      svg("svg", { width: 17, height: 17, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 1.7, "stroke-linejoin": "round" },
+      svg("path", { d: "M14 2 4 14h7l-1 8 10-13h-7Z" })));
+    let pending = choice;
     api("GET", "/models").then(({ models }) => {
-      for (const m of models) model.append(h("option", { value: m.slug }, m.slug === "auto" ? m.title : (m.title || m.slug) + (m.slug.endsWith("-instant") ? " 即时" : "") + " · " + m.slug));
-      model.disabled = false;
-      const update = () => {
-        const current = models.find(m => m.slug === model.value);
-        effort.replaceChildren(h("option", { value: "" }, "模型默认"));
-        for (const e of current.efforts) effort.append(h("option", { value: e }, current.labels?.[e] || labels[e] || e));
-        effort.disabled = !current.efforts.length;
-        save.disabled = false;
-        status.textContent = "";
-      };
-      model.onchange = update;
-      effort.onchange = () => { status.textContent = ""; };
-      if (models.some(m => m.slug === choice[0])) {
-        model.value = choice[0];
-        update();
-        effort.value = choice[1];
-      } else {
-        model.selectedIndex = -1;
-        status.textContent = "当前默认模型暂不可用：" + choice[0];
+      const astra = models.find(m => m.slug === "gpt-6.3-astra-wm");
+      const quick = models.flatMap(m => (m.presets || []).filter(p => p.version === "latest")
+        .map(p => ({ ...p, m }))).sort((a, b) => a.order - b.order);
+      if (astra) for (const effort of ["min", "max"]) {
+        if (astra.efforts.includes(effort) && !quick.some(p => p.m === astra && p.effort === effort))
+          quick.push({ m: astra, effort, label: astra.labels?.[effort] || (effort === "min" ? "轻度" : "最高") });
       }
-    }).catch(err => { status.textContent = err.message; });
+      if (quick.length) menu.add(new Option("快捷选择", "@quick"));
+      for (const m of models) {
+        const duplicate = models.some(x => x !== m && x.title === m.title);
+        menu.add(new Option((m.title || m.slug) + (duplicate ? " · " + m.slug : ""), m.slug));
+      }
+      let options = [];
+      const paint = () => {
+        const point = options[Number(track.value)];
+        if (!point) return;
+        pending = [point.m.slug, point.effort];
+        value.textContent = point.label;
+        caption.textContent = (point.m.title || point.m.slug).replace(/^GPT-/, "") + " ›";
+        track.setAttribute("aria-valuetext", point.m.title + " " + point.label);
+        const fraction = Number(track.value) / Math.max(1, options.length - 1);
+        fill.style.width = "calc(" + fraction * 100 + "% + " + (11 - 22 * fraction) + "px)";
+        [...dots.children].forEach((dot, index) => dot.classList.toggle("on", index <= Number(track.value)));
+        status.textContent = "";
+        save.disabled = false;
+      };
+      const select = (id, index) => {
+        menu.value = id;
+        const m = models.find(x => x.slug === id);
+        options = id === "@quick" ? quick : m ? ["", ...m.efforts].map(effort => ({
+          m, effort, label: m.labels?.[effort] || effort || (m.efforts.length ? "模型默认" : "默认")
+        })) : [];
+        rail.hidden = options.length < 2;
+        if (!options.length || index < 0 || index >= options.length) {
+          save.disabled = true;
+          value.textContent = "原设置暂不可用";
+          caption.textContent = "选择模型 ›";
+          rail.hidden = true;
+          return;
+        }
+        track.max = String(options.length - 1);
+        track.value = String(index);
+        dots.replaceChildren(...options.map(() => h("b", {})));
+        paint();
+      };
+      const restore = () => {
+        const index = quick.findIndex(p => p.m.slug === choice[0] && p.effort === choice[1]);
+        const m = models.find(x => x.slug === choice[0]);
+        if (index >= 0) select("@quick", index);
+        else select(choice[0], ["", ...(m?.efforts || [])].indexOf(choice[1]));
+      };
+      reset.disabled = menu.disabled = false;
+      mode.disabled = !quick.length;
+      mode.onclick = () => select("@quick", 0);
+      menu.onchange = () => select(menu.value, 0);
+      reset.onclick = restore;
+      track.oninput = paint;
+      restore();
+    }).catch(err => { value.textContent = "读取失败"; status.textContent = err.message; });
     save.onclick = async () => {
+      const selected = pending;
       save.disabled = true;
       try {
-        await api("PUT", "/settings", { model_choice: [model.value, effort.value] });
-        status.textContent = "已保存";
+        await api("PUT", "/settings", { model_choice: selected });
+        choice = selected;
+        if (pending === selected) status.textContent = "已保存";
       } catch (err) { status.textContent = err.message; }
       finally { save.disabled = false; }
     };
     return h("div", { class: "card" },
-      h("div", { class: "card-head" }, h("h2", {}, "默认模型"), save),
-      h("div", { class: "card-body" }, field("模型", model), field("思考档位", effort), status));
+      h("div", { class: "card-head" }, h("h2", {}, "默认模型"), status, save),
+      h("div", { class: "card-body" }, h("div", { class: "picker" },
+        h("div", { class: "picker-head" }, mode, h("label", {}, value, caption, menu), reset), rail)));
   }
 
   async function viewOverview(main) {
@@ -422,14 +471,13 @@
       stat("今天调用", num(t.calls), "输出 " + num(t.out_chars) + " 字"),
       stat("今天成功率", rate, t.calls ? "失败 " + (t.calls - t.ok) + " 次" : "还没有调用"),
       stat("平均首字时间", ms(t.avg_first_ms), "从收到请求到第一个字")));
-    main.append(h("div", { class: "card" },
+    main.append(h("div", { class: "model-grid" }, modelCard(settings.model_choice), h("div", { class: "card" },
       h("div", { class: "card-head" }, h("h2", {}, "最近 14 天"),
         h("div", { class: "legend" }, h("span", {}, h("i", { class: "l-ok" }), "成功"), h("span", {}, h("i", { class: "l-bad" }), "失败"))),
-      h("div", { class: "card-body" }, dailyChart(data.daily, 14, data.tz_offset))));
+      h("div", { class: "card-body" }, dailyChart(data.daily, 14, data.tz_offset)))));
     main.append(h("div", { class: "card" },
       h("div", { class: "card-head" }, h("h2", {}, "最近的失败"), h("a", { href: "#/calls" }, "全部调用记录")),
       callsTable(data.recent_errors, true)));
-    main.append(modelCard(settings.model_choice));
     main.append(h("div", { class: "card" },
       h("div", { class: "card-head" }, h("h2", {}, "运行设置"), h("span", { class: "faint" }, "改这些要改环境变量后重启")),
       h("div", { class: "card-body" }, h("dl", { class: "kv" },
@@ -474,11 +522,15 @@
         if (q.error) throw new Error();
         const rows = q.windows.map(w => {
           const period = w.seconds === 604800 ? "每周" : w.seconds / 3600 + " 小时";
-          return h("div", {}, period + " 剩余 " + w.remaining + "%",
-            w.reset ? h("span", { class: "sub" }, dateText(w.reset, true) + " 重置") : null);
+            return h("div", { class: "window-row" },
+              h("span", {}, period), h("strong", {}, w.remaining + "%"),
+              h("progress", { "aria-label": period + "剩余额度", max: "100", value: String(w.remaining) }),
+              w.reset ? h("span", { class: "sub", title: dateText(w.reset, true) }, dateText(w.reset, true).slice(5, 16) + " 重置") : null);
         });
-        if (q.unlimited || q.balance != null) rows.push(h("div", {}, "额度 " + (q.unlimited ? "不限" : q.balance)));
-        if (typeof q.astra === "boolean") rows.push(h("div", {}, q.astra ? "Astra 可用" : "Astra 暂不可用"));
+          const notes = [];
+          if (q.unlimited || q.balance != null) notes.push("额度 " + (q.unlimited ? "不限" : q.balance));
+          if (typeof q.astra === "boolean") notes.push(q.astra ? "Astra 可用" : "Astra 暂不可用");
+          if (notes.length) rows.push(h("div", { class: "sub" }, notes.join(" · ")));
         box.replaceChildren(...(rows.length ? rows : ["未提供额度"]));
         box.title = "检测于 " + dateText(q.checked, true);
       } catch {

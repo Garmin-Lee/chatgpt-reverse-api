@@ -1,5 +1,12 @@
 # chatgpt-reverse-api
 
+[![自动测试](https://github.com/Garmin-Lee/chatgpt-reverse-api/actions/workflows/ci.yml/badge.svg)](https://github.com/Garmin-Lee/chatgpt-reverse-api/actions/workflows/ci.yml)
+[![最新版本](https://img.shields.io/github/v/release/Garmin-Lee/chatgpt-reverse-api)](https://github.com/Garmin-Lee/chatgpt-reverse-api/releases/latest)
+[![Python](https://img.shields.io/badge/Python-3.11%2B-3776ab)](pyproject.toml)
+[![MIT](https://img.shields.io/badge/license-MIT-555)](LICENSE)
+
+[快速开始](#快速开始) · [接口说明](#接口说明) · [更新日志](CHANGELOG.md) · [参与开发](CONTRIBUTING.md) · [安全报告](SECURITY.md)
+
 ChatGPT 网页版（chatgpt.com）的非官方接口服务。用你自己的 ChatGPT 账号，对外提供：
 
 - **OpenAI 兼容接口**：`/v1/chat/completions`、`/v1/models`，现成的 OpenAI SDK 和各类客户端直接能用；
@@ -13,6 +20,19 @@ ChatGPT 网页版（chatgpt.com）的非官方接口服务。用你自己的 Cha
 > - 以这种方式使用 ChatGPT **可能违反 OpenAI 的使用条款**。账号可能因此被限制、要求验证或封禁。**不要使用重要的账号**，风险由使用者自行承担。
 > - 请只用于个人学习和研究，遵守所在地的法律法规，不要用来提供公开服务或做违法违规的事情。
 > - 需要稳定、合规的服务，请使用 [OpenAI 官方 API](https://platform.openai.com/)。
+
+## 控制台预览
+
+![模型切换、推理档位和近两周调用情况，使用模拟数据](docs/overview.png)
+
+<details>
+<summary>查看逐账号额度与重置时间（模拟数据）</summary>
+
+![账号额度窗口与余额](docs/accounts.png)
+
+</details>
+
+截图使用本地模拟账号和合成调用记录。实际模型、额度窗口和可选档位由账号权限决定。
 
 ## 目录
 
@@ -77,6 +97,13 @@ docker compose exec cra cat /data/admin_key.txt
 ```
 
 登录后台后：添加账号 → 新建调用密钥 → 就可以调用接口了。
+
+先检查服务和实际模型。下面命令使用已保存在环境变量 `CRA_API_KEY` 中的**调用密钥**，无需填入管理密钥。
+
+```bash
+curl -fsS http://127.0.0.1:8080/healthz
+curl -fsS -H "Authorization: Bearer $CRA_API_KEY" http://127.0.0.1:8080/v1/models/default
+```
 
 > 容器里的 `127.0.0.1` 指的是容器自己。代理跑在宿主机上时，把代理地址写成 `http://host.docker.internal:端口`（`docker-compose.yml` 里已经配了 `host.docker.internal`），并确认代理监听的不只是 127.0.0.1；或者把 `network_mode` 改成 `host`。
 
@@ -213,6 +240,16 @@ Authorization: Bearer sk-cra-xxxxxxxx
 - 流式时，上游改写已经发出的文字，OpenAI 的格式没法“撤回”，只会补发新出现的部分；需要精确同步的场景请用原生接口（带 `back` 字段）。
 
 #### `GET /v1/models`
+
+总览中的快捷滑杆组合了账号返回的最新版本可用预设和已验证的 Astra 档位。这个组合由本项目生成，顺序可能与不同账号的网页界面有差异。点击模型名称可单独选择其他模型，闪电切回快捷选择，复位按钮恢复已保存的设置。拖动后点保存才会生效。
+
+| 字段 | 含义 |
+| --- | --- |
+| `presets` | 上游已启用版本提供的可用预设，包含版本、顺序、显示名和档位 |
+| `thinking_efforts` | 模型目录的档位及已核实的补充档位 |
+| `effort_labels` | 显示名称。GPT-6.3 Astra 的轻度为 `min`，最高为 `max` |
+
+上游有时仅返回后台生成通知。普通会话会按原提问编号等待结果，临时会话若无法回读则会返回错误。服务不会为了取回答案擅自把临时会话改为保留历史。
 
 汇总可用账号的模型和档位。管理后台总览可以保存默认模型和档位，两个对话接口省略模型或传 `default` 即使用该设置。显式传 `auto` 由上游选择。用 `GET /v1/models/default` 查询当前默认值。
 

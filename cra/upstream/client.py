@@ -442,13 +442,32 @@ class ChatGPTClient:
         data = await self._json("GET", "/backend-api/models?history_and_training_disabled=false", where="模型列表",
                                 route="/backend-api/models")
         out = []
+        presets = {}
+        for version in data.get("versions") or []:
+            if not version.get("enabled"):
+                continue
+            for entry in version.get("intelligence_presets") or []:
+                if entry.get("preset_type") == "available" and entry.get("title"):
+                    presets.setdefault(entry.get("model_slug"), []).append({
+                        "label": entry["title"], "effort": entry.get("thinking_effort") or "",
+                        "version": version.get("id"), "order": entry.get("id", 0)})
         for item in data.get("models") or []:
             if isinstance(item, dict) and item.get("slug"):
                 efforts = [e["thinking_effort"] for e in item.get("thinking_efforts") or []
                            if isinstance(e, dict) and e.get("thinking_effort")]
-                if item["slug"] == "gpt-6.3-astra-wm" and "min" not in efforts:
-                    efforts.insert(0, "min")
-                out.append({"slug": str(item["slug"]), "title": str(item.get("title") or item["slug"]),
-                            "efforts": efforts, "labels": {e["thinking_effort"]: e.get("short_label")
-                                for e in item.get("thinking_efforts") or [] if isinstance(e, dict) and e.get("thinking_effort")}})
+                slug = item["slug"]
+                labels = {e["thinking_effort"]: e.get("short_label") for e in item.get("thinking_efforts") or []
+                          if isinstance(e, dict) and e.get("thinking_effort")}
+                for preset in presets.get(slug, []):
+                    value = preset["effort"]
+                    if value and value not in efforts:
+                        efforts.append(value)
+                    labels[value] = preset["label"]
+                if slug == "gpt-6.3-astra-wm":
+                    # 工作模式的目录未列这两档，均用实际消息元数据核实过。
+                    efforts = list(dict.fromkeys(["min", *efforts, "max"]))
+                    labels.setdefault("min", "轻度")
+                    labels.setdefault("max", "最高")
+                out.append({"slug": str(slug), "title": str(item.get("title") or slug),
+                            "efforts": efforts, "labels": labels, "presets": presets.get(slug, [])})
         return out

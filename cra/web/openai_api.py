@@ -21,9 +21,7 @@ from ..service import ASTRA, INSTANT, SOL, ChatOutcome, ChatRequest, run_chat
 from ..upstream.errors import UpstreamError
 from ..upstream.payload import OutgoingMessage
 from .common import (ApiError, Caller, CallLog, chain_first, close_quietly, ctx_of, error_body, read_json, require_key, sse,
-                     upstream_response, with_heartbeat)
-
-from .common import model_catalog, model_choice
+                     model_catalog, model_choice, upstream_response, with_heartbeat)
 
 router = APIRouter()
 ROLE_MAP = {"system": "system", "developer": "system", "user": "user", "assistant": "assistant", "tool": "user", "function": "user"}
@@ -238,4 +236,5 @@ async def list_models(request: Request, caller: Caller = Depends(require_key)):
     models = await model_catalog(ctx_of(request))
     return {"object": "list", "data": [{"id": m["slug"], "object": "model", "created": 0,
             "owned_by": "chatgpt-web", "title": m.get("title") or m["slug"],
-            "thinking_efforts": m["efforts"], "effort_labels": m.get("labels", {})} for m in models]}
+            "thinking_efforts": m["efforts"], "effort_labels": m.get("labels", {}),
+            "presets": m.get("presets", [])} for m in models]}

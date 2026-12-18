@@ -83,9 +83,9 @@ def normalize_effort(value: Any) -> str:
     text = str(value or "").strip().lower()
     if text in ("min", "light", "minimal"):
         return "min"
-    if text == "standard":
+    if text in ("standard", "max"):
         return text
-    if text in ("extended", "high", "xhigh", "max"):
+    if text in ("extended", "high", "xhigh"):
         return "extended"
     return ""
 

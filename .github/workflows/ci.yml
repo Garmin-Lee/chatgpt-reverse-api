@@ -26,6 +26,21 @@ jobs:
         run: pip install -e ".[dev]"
       - name: 跑测试
         run: pytest -q
+      - name: 检查管理后台脚本
+        run: node --check cra/console/app.js
+      - name: 核对包版本和控制台静态资源
+        run: |
+          python -m pip wheel --no-deps . -w dist
+          python - <<'PY'
+          import os, pathlib, tomllib, zipfile
+          from cra import __version__
+          assert tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"] == __version__
+          if os.environ.get("GITHUB_REF_TYPE") == "tag":
+              assert os.environ["GITHUB_REF_NAME"] == "v" + __version__
+          with zipfile.ZipFile(next(pathlib.Path("dist").glob("*.whl"))) as package:
+              for file in ["index.html", "style.css", "app.js"]:
+                  assert package.read("cra/console/" + file)
+          PY
 
   docker:
     name: 构建 Docker 镜像

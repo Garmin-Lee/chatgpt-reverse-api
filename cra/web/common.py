@@ -30,25 +30,47 @@ class Context:
     admin_sessions: dict[str, float] = field(default_factory=dict)
     login_failures: dict[str, list[float]] = field(default_factory=dict)
     models_cache: tuple[float, list[dict[str, Any]]] = (0.0, [])
+    catalog_accounts: tuple[str, ...] = ()
+    catalog_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 async def model_catalog(ctx: Context) -> list[dict[str, Any]]:
+    async with ctx.catalog_lock:
+        return await _catalog(ctx)
+
+
+async def _catalog(ctx: Context) -> list[dict[str, Any]]:
+    accounts = ctx.pool.usable()
+    ids = tuple(sorted(a["id"] for a in accounts))
     stamp, cached = ctx.models_cache
+    if ctx.catalog_accounts != ids:
+        cached = []
     if cached and time.time() - stamp < 300:
         return cached
     models = {"auto": {"slug": "auto", "title": "账号默认", "efforts": []}}
-    for account in ctx.pool.usable():
+    slots = asyncio.Semaphore(4)
+
+    async def fetch(account):
         try:
-            client = await ctx.pool.client(account)
-            for item in await client.models():
-                current = models.setdefault(item["slug"], {**item, "efforts": []})
-                for effort in item.get("efforts", []):
-                    if effort not in current["efforts"]:
-                        current["efforts"].append(effort)
-        except UpstreamError:
-            continue
+            async with slots, asyncio.timeout(8):
+                client = await ctx.pool.client(account)
+                return await client.models()
+        except (UpstreamError, TimeoutError):
+            return []
+
+    for items in await asyncio.gather(*(fetch(a) for a in accounts)):
+        for item in items:
+            current = models.setdefault(item["slug"], {**item, "efforts": []})
+            current.setdefault("labels", {}).update(item.get("labels", {}))
+            for preset in item.get("presets", []):
+                if preset not in current.setdefault("presets", []):
+                    current["presets"].append(preset)
+            for effort in item.get("efforts", []):
+                if effort not in current["efforts"]:
+                    current["efforts"].append(effort)
     if len(models) > 1:
         cached = list(models.values())
+        ctx.catalog_accounts = ids
         ctx.models_cache = (time.time(), cached)
     return cached or list(models.values())
 

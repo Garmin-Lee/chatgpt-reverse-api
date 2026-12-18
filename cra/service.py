@@ -1,7 +1,9 @@
 """一次对话的调度：挑账号、续期、出错换账号，把上游的流变成事件。OpenAI 兼容接口和原生接口共用。"""
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import json
 import logging
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator
@@ -95,8 +97,15 @@ async def run_chat(pool: AccountPool, req: ChatRequest, outcome: ChatOutcome | N
                 temporary=req.temporary, effort=req.effort if model == req.model else "", timezone_name=pool.settings.timezone,
             )
             assembler = AnswerAssembler(reasoning=req.reasoning)
+            handoff = ""
             async with contextlib.aclosing(client.stream_conversation(payload)) as stream:
                 async for data in stream:
+                    if "stream_handoff" in data:
+                        with contextlib.suppress(ValueError):
+                            obj = json.loads(data)
+                            if isinstance(obj, dict) and obj.get("type") == "stream_handoff":
+                                handoff = str(obj.get("conversation_id") or "")
+                                emitted = True
                     for event in assembler.feed_data(data):
                         if event.kind == "conversation":
                             outcome.conversation_id = event.data["conversation_id"]
@@ -128,6 +137,28 @@ async def run_chat(pool: AccountPool, req: ChatRequest, outcome: ChatOutcome | N
             outcome.message_id = assembler.end_message_id or _last_finish(tail)
             outcome.end_turn = bool(assembler.end_message_id)
             outcome.conversation_id = outcome.conversation_id or assembler.conversation_id or req.conversation_id
+            if handoff and not outcome.out_chars and not outcome.end_turn:
+                # 后台生成只返回接管事件。只取这次发送的消息分支，不能接成并发的另一问。
+                if not outcome.conversation_id:
+                    outcome.conversation_id = handoff
+                    yield Event("conversation", {"conversation_id": handoff, "account": account_id, "parent": parent})
+                for attempt in range(90):
+                    if attempt:
+                        await asyncio.sleep(2)
+                    try:
+                        doc = ConversationDocument(await client.get_conversation(handoff))
+                    except UpstreamError as err:
+                        if err.code == "gone" and attempt < 2:
+                            continue
+                        raise
+                    turn = doc.turn_for_question(payload["messages"][-1]["id"])
+                    if turn.state == "done":
+                        outcome.message_id, outcome.title, outcome.end_turn = turn.message_id, turn.title, True
+                        outcome.out_chars = len(turn.text)
+                        yield Event("text", {"delta": turn.text, "back": 0})
+                        break
+                else:
+                    raise UpstreamError("timeout", "等待后台回答超时")
             if not outcome.end_turn and outcome.conversation_id and not req.temporary:
                 # 没看到“写完”的标记（比如上游提前关了流）：读一次会话，拿到停在的那条消息
                 with contextlib.suppress(UpstreamError):

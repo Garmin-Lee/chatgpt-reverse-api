@@ -157,6 +157,41 @@ def test_switches_account_when_rate_limited(harness):
     assert harness.store.account(second["id"])["success"] == 1
 
 
+def test_model_picker_presets(harness, monkeypatch):
+    from conftest import FakeClient
+    from cra.upstream.client import ChatGPTClient
+    async def catalog(self, *args, **kwargs):
+        return {"versions": [{"id": "latest", "enabled": True, "intelligence_presets": [
+            {"id": 0, "model_slug": "instant", "title": "即时", "preset_type": "available"},
+            {"id": 1, "model_slug": "instant", "title": "未开放", "preset_type": "unavailable"}]}],
+            "models": [{"slug": "instant"}, {"slug": "gpt-6.3-astra-wm", "thinking_efforts": [
+                {"thinking_effort": "standard", "short_label": "标准"}]}]}
+    harness.add_account()
+    monkeypatch.setattr(FakeClient, "_json", catalog, raising=False)
+    monkeypatch.setattr(FakeClient, "models", ChatGPTClient.models)
+    data = harness.client.get("/v1/models", headers=bearer(harness.api_key())).json()["data"]
+    assert [p["label"] for p in data[1]["presets"]] == ["即时"]
+    assert data[2]["thinking_efforts"] == ["min", "standard", "max"]
+    assert data[2]["effort_labels"]["max"] == "最高"
+
+
+def test_max_handoff(harness):
+    harness.add_account()
+    def answer(payload, client):
+        assert payload["thinking_effort"] == "max"
+        q = payload["messages"][-1]["id"]
+        harness.upstream.conversations[CID] = {"current_node": "reply", "mapping": {
+            q: {"id": q, "children": ["reply"], "message": message(q, "user", parts=["问题"])},
+            "reply": {"id": "reply", "parent": q, "children": [], "message": message(
+                "reply", parts=["17"], status="finished_successfully", end_turn=True)}}}
+        return frames([{"type": "stream_handoff", "conversation_id": CID}])
+    harness.upstream.scripts = [answer]
+    result = harness.client.post("/v1/chat/completions", headers=bearer(harness.api_key()), json={
+        "messages": [{"role": "user", "content": "问题"}], "store": True,
+        "model": "gpt-6.3-astra-wm", "reasoning_effort": "max"})
+    assert result.json()["choices"][0]["message"]["content"] == "17"
+
+
 def test_account_quota_and_sol(harness, monkeypatch):
     from conftest import FakeClient
     from cra.upstream.client import ChatGPTClient
