@@ -226,7 +226,7 @@ def _apply(parts: list[str], data: dict[str, Any]) -> None:
 
 @router.get("/v1/models/default")
 async def current_default(request: Request, caller: Caller = Depends(require_key)):
-    model, effort = model_choice(ctx_of(request))
+    model, effort = model_choice(ctx_of(request), request.query_params.get("model"))
     if model == ASTRA and (await ctx_of(request).pool.astra_caps())[1]:
         model = SOL if request.query_params.get("fallback_model") == SOL else INSTANT
         effort = ""
@@ -237,4 +237,5 @@ async def current_default(request: Request, caller: Caller = Depends(require_key
 async def list_models(request: Request, caller: Caller = Depends(require_key)):
     models = await model_catalog(ctx_of(request))
     return {"object": "list", "data": [{"id": m["slug"], "object": "model", "created": 0,
-            "owned_by": "chatgpt-web", "thinking_efforts": m["efforts"]} for m in models]}
+            "owned_by": "chatgpt-web", "title": m.get("title") or m["slug"],
+            "thinking_efforts": m["efforts"], "effort_labels": m.get("labels", {})} for m in models]}

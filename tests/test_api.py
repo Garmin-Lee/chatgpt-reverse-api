@@ -233,6 +233,7 @@ def test_saved_model_is_shared_and_explicit_model_wins(harness):
     assert harness.admin("PUT", "/settings", json={"model_choice": choice}).json()["model_choice"] == choice
     assert harness.admin("PUT", "/settings", json={"model_choice": ["gpt-test", "min"]}).status_code == 400
     assert harness.client.get("/v1/models/default", headers=headers).json()["model"] == "gpt-test"
+    assert harness.client.get("/v1/models/default?model=auto", headers=headers).json()["model"] == "auto"
     harness.client.post("/api/chat", headers=headers, json={"text": "x"})
     body = {"messages": [{"role": "user", "content": "x"}]}
     harness.client.post("/v1/chat/completions", headers=headers, json=body)
