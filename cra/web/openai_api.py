@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import base64
 import binascii
-import math
 import time
 import uuid
 from typing import Any
@@ -17,6 +16,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from ..protocol.media import EXTENSIONS, sniff_mime
+from ..protocol.text import estimate_tokens
 from ..service import ASTRA, INSTANT, SOL, ChatOutcome, ChatRequest, run_chat
 from ..upstream.errors import UpstreamError
 from ..upstream.payload import OutgoingMessage
@@ -25,12 +25,6 @@ from .common import (ApiError, Caller, CallLog, chain_first, close_quietly, ctx_
 
 router = APIRouter()
 ROLE_MAP = {"system": "system", "developer": "system", "user": "user", "assistant": "assistant", "tool": "user", "function": "user"}
-
-
-def estimate_tokens(text: str) -> int:
-    """粗略估计 token 数（不装分词器）：ASCII 约 4 个字符 1 个，其余 1 个字 1 个。"""
-    ascii_chars = sum(1 for ch in text if ord(ch) < 128)
-    return math.ceil(ascii_chars / 4) + (len(text) - ascii_chars)
 
 
 async def _image_bytes(url: str, allow_remote: bool, limit: int) -> tuple[bytes, str]:
@@ -233,8 +227,11 @@ async def current_default(request: Request, caller: Caller = Depends(require_key
 
 @router.get("/v1/models")
 async def list_models(request: Request, caller: Caller = Depends(require_key)):
-    models = await model_catalog(ctx_of(request))
-    return {"object": "list", "data": [{"id": m["slug"], "object": "model", "created": 0,
-            "owned_by": "chatgpt-web", "title": m.get("title") or m["slug"],
-            "thinking_efforts": m["efforts"], "effort_labels": m.get("labels", {}),
-            "presets": m.get("presets", [])} for m in models]}
+    catalog = await model_catalog(ctx_of(request))
+    return {"object": "list", "default": catalog.get("default"), "slider": catalog.get("slider", []),
+            "data": [{"id": m["slug"], "object": "model", "created": 0, "owned_by": "chatgpt-web",
+                      "title": m.get("title") or m["slug"], "short_title": m.get("short") or m["slug"],
+                      "thinking_efforts": m["efforts"], "effort_labels": m.get("labels", {}),
+                      "default_effort": m.get("default_effort", ""), "legacy": bool(m.get("legacy")),
+                      "retires": m.get("retires") or None, "options": m.get("options", [])}
+                     for m in catalog["models"]]}

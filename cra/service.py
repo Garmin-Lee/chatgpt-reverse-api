@@ -12,6 +12,7 @@ from .pool import AccountPool
 from .protocol.answer import AnswerAssembler, Event
 from .protocol.document import ConversationDocument
 from .upstream.errors import MODEL_CAP_CODES, UpstreamError
+from .protocol.media import image_size, sniff_mime
 from .store import now
 from .upstream.payload import Attachment, OutgoingMessage, conversation_payload
 
@@ -34,6 +35,7 @@ class ChatRequest:
     effort: str = ""
     reasoning: bool = False
     regenerate: bool = False   # 重新回答：parent_message_id 是要重答的那条回答，往上找到它的提问，在提问前面那条消息下面重新问
+    snapshots: bool = False    # 每次这一轮的消息有变化就交出一个 snapshot 事件（Responses 接口按它算输出项）
 
 
 @dataclass
@@ -43,6 +45,8 @@ class ChatOutcome:
     account_id: str = ""
     conversation_id: str = ""
     message_id: str = ""
+    question_id: str = ""
+    parent: str = ""
     title: str = ""
     out_chars: int = 0
     model: str = ""
@@ -52,7 +56,8 @@ class ChatOutcome:
 
 
 async def run_chat(pool: AccountPool, req: ChatRequest, outcome: ChatOutcome | None = None) -> AsyncIterator[Event]:
-    """逐个交出事件：conversation（带 account）、text、reasoning、tool、thinking、title、finish、error。
+    """逐个交出事件：conversation（带 account）、text、reasoning、tool、thinking、title、finish、error；
+    req.snapshots 时还有 snapshot {"messages": 这一轮到目前为止的消息, "final": 是不是已经答完}。
 
     会话和账号是绑定的：接着问（带 conversation_id）时只能用原来的账号，出错不换。
     新会话在还没输出任何东西之前遇到令牌失效、额度用完、被拦截，会换一个账号重来。
@@ -98,6 +103,8 @@ async def run_chat(pool: AccountPool, req: ChatRequest, outcome: ChatOutcome | N
             )
             assembler = AnswerAssembler(reasoning=req.reasoning)
             handoff = ""
+            outcome.question_id = str(payload["messages"][-1]["id"])
+            outcome.parent = parent
             async with contextlib.aclosing(client.stream_conversation(payload)) as stream:
                 async for data in stream:
                     if "stream_handoff" in data:
@@ -110,6 +117,7 @@ async def run_chat(pool: AccountPool, req: ChatRequest, outcome: ChatOutcome | N
                         if event.kind == "conversation":
                             outcome.conversation_id = event.data["conversation_id"]
                             event.data["account"] = account_id
+                            event.data["question_id"] = outcome.question_id
                             if parent:
                                 event.data["parent"] = parent   # 这一问接在哪条消息下面（重新回答时调用方要用它接回回答）
                         elif event.kind == "text":
@@ -127,6 +135,8 @@ async def run_chat(pool: AccountPool, req: ChatRequest, outcome: ChatOutcome | N
                             continue   # 下面统一处理
                         emitted = True
                         yield event
+                    if req.snapshots and assembler.changed:
+                        yield Event("snapshot", {"messages": assembler.live_messages(), "final": False})
                     if assembler.finished:
                         break
             tail = assembler.close()
@@ -134,6 +144,8 @@ async def run_chat(pool: AccountPool, req: ChatRequest, outcome: ChatOutcome | N
                 if event.kind == "text":
                     outcome.out_chars += len(event.data["delta"]) - event.data["back"]
                     yield event
+            if req.snapshots:
+                yield Event("snapshot", {"messages": assembler.live_messages(), "final": True})
             outcome.message_id = assembler.end_message_id or _last_finish(tail)
             outcome.end_turn = bool(assembler.end_message_id)
             outcome.conversation_id = outcome.conversation_id or assembler.conversation_id or req.conversation_id
@@ -156,6 +168,8 @@ async def run_chat(pool: AccountPool, req: ChatRequest, outcome: ChatOutcome | N
                         outcome.message_id, outcome.title, outcome.end_turn = turn.message_id, turn.title, True
                         outcome.out_chars = len(turn.text)
                         yield Event("text", {"delta": turn.text, "back": 0})
+                        if req.snapshots:
+                            yield Event("snapshot", {"messages": turn.messages or [], "final": True})
                         break
                 else:
                     raise UpstreamError("timeout", "等待后台回答超时")
@@ -174,6 +188,8 @@ async def run_chat(pool: AccountPool, req: ChatRequest, outcome: ChatOutcome | N
                 "title": outcome.title,
                 "end_turn": outcome.end_turn,
                 "tool_calls": assembler.tool_calls,
+                "question_id": outcome.question_id,
+                "parent": parent,
             })
             return
         except UpstreamError as exc:
@@ -202,13 +218,22 @@ async def run_chat(pool: AccountPool, req: ChatRequest, outcome: ChatOutcome | N
 
 
 async def _materialize(client: Any, messages: list[OutgoingMessage]) -> list[OutgoingMessage]:
-    """把消息里还没上传的文件传到这次选中的账号上，换成附件。不改原来的消息（换账号重试时还要再传）。"""
+    """把消息里还没上传的文件传到这次选中的账号上，换成附件；只知道编号的文件取回来量一下大小宽高。
+    不改原来的消息（换账号重试时还要再传）。"""
     out: list[OutgoingMessage] = []
     for message in messages:
-        if not message.uploads:
+        if not message.uploads and not message.refs:
             out.append(message)
             continue
         attachments = list(message.attachments)
+        for file_id in message.refs:
+            try:
+                data, mime = await client.download(file_id)
+            except UpstreamError as exc:
+                raise UpstreamError("file_not_found", "这个账号上没有文件 " + file_id[:80], status=exc.upstream_status) from exc
+            width, height = image_size(data) if mime.startswith("image/") else (0, 0)
+            attachments.append(Attachment(file_id=file_id, name="file", mime=mime or sniff_mime(data), size=len(data),
+                                          width=width, height=height))
         for data, name, mime in message.uploads:
             attachments.append(Attachment.from_dict(await client.upload(data, name, mime)))
         out.append(OutgoingMessage(role=message.role, text=message.text, attachments=attachments))

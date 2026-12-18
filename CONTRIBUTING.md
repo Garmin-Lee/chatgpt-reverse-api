@@ -22,7 +22,7 @@ python -m pip wheel --no-deps . -w dist
 | 账号调度、重试和模型回退 | `cra/pool.py`、`cra/service.py` |
 | 上游请求、模型目录和额度 | `cra/upstream/` |
 | 流式事件和会话文档 | `cra/protocol/` |
-| 原生、兼容与管理接口 | `cra/web/` |
+| Responses、兼容与管理接口 | `cra/web/` |
 | 控制台和移动布局 | `cra/console/` |
 
 提交合并请求时写清复现步骤和影响范围。界面改动附模拟数据截图，协议变更注明兼容性。发布时同步 `pyproject.toml`、`cra/__init__.py` 和更新日志，确认主分支和标签检查通过，发布对应版本及校验值。

@@ -18,7 +18,8 @@ from ..config import Settings
 from ..pool import AccountPool, ClientFactory
 from ..store import Store
 from ..upstream.errors import UpstreamError
-from . import admin_api, native_api, openai_api
+from ..responses import ResponseManager
+from . import admin_api, native_api, openai_api, responses_api
 from .common import ApiError, Context, error_response, upstream_response
 
 CONSOLE = Path(__file__).resolve().parent.parent / "console"
@@ -32,6 +33,7 @@ def create_app(settings: Settings | None = None, *, store: Store | None = None, 
     store = store or Store(settings.data_dir / "cra.db")
     pool = AccountPool(store, settings, client_factory)
     ctx = Context(settings=settings, store=store, pool=pool)
+    ctx.responses = ResponseManager(store, pool)
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -75,6 +77,7 @@ def create_app(settings: Settings | None = None, *, store: Store | None = None, 
         return response
 
     app.include_router(openai_api.router)
+    app.include_router(responses_api.router)
     app.include_router(native_api.router)
     app.include_router(admin_api.router)
 

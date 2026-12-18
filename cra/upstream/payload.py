@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..protocol.proof import timezone_info
+from ..protocol.models import normalize_effort  # 网页版的 5 档：min / standard / extended / xhigh / max
 
 
 @dataclass
@@ -47,6 +48,8 @@ class OutgoingMessage:
     attachments: list[Attachment] = field(default_factory=list)
     # 还没传的文件 (字节, 文件名, mime)：发送前用选中的账号先传上去（同一个文件只能在自己账号的会话里用）
     uploads: list[tuple[bytes, str, str]] = field(default_factory=list)
+    # 已经在 ChatGPT 上、但不知道大小宽高的文件编号：发送前用选中的账号取回来量一下（不重新上传）
+    refs: list[str] = field(default_factory=list)
 
     def to_upstream(self) -> dict[str, Any]:
         images = [a for a in self.attachments if a.is_image]
@@ -78,16 +81,6 @@ class OutgoingMessage:
         return message
 
 
-def normalize_effort(value: Any) -> str:
-    """保留网页版的原生档位和已有高档别名。"""
-    text = str(value or "").strip().lower()
-    if text in ("min", "light", "minimal"):
-        return "min"
-    if text in ("standard", "max"):
-        return text
-    if text in ("extended", "high", "xhigh"):
-        return "extended"
-    return ""
 
 
 def conversation_payload(

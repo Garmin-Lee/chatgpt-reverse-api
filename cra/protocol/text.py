@@ -85,3 +85,9 @@ class TextDiff:
         back = len(self.sent) - keep
         self.sent = target
         return back, target[keep:]
+
+
+def estimate_tokens(text: str) -> int:
+    """粗略估计 token 数（不装分词器）：ASCII 约 4 个字符 1 个，其余 1 个字 1 个。"""
+    ascii_chars = sum(1 for ch in text if ord(ch) < 128)
+    return -(-ascii_chars // 4) + (len(text) - ascii_chars)

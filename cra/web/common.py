@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 
 from ..config import Settings
 from ..pool import AccountPool
+from ..protocol import models as catalogs
 from ..store import Store
 from ..upstream.auth import OAuthFlows
 from ..upstream.errors import UpstreamError
@@ -29,57 +30,69 @@ class Context:
     oauth: OAuthFlows = field(default_factory=OAuthFlows)
     admin_sessions: dict[str, float] = field(default_factory=dict)
     login_failures: dict[str, list[float]] = field(default_factory=dict)
-    models_cache: tuple[float, list[dict[str, Any]]] = (0.0, [])
+    models_cache: tuple[float, dict[str, Any]] = (0.0, {})
     catalog_accounts: tuple[str, ...] = ()
     catalog_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    responses: Any = None   # ResponseManager：Responses 接口正在跑、刚答完的回答
 
 
-async def model_catalog(ctx: Context) -> list[dict[str, Any]]:
+AUTO = {"slug": "auto", "title": "Auto", "short": "由账号自动选择", "efforts": [], "labels": {}, "default_effort": "",
+        "options": [{"model": "auto", "effort": "", "label": "Auto"}], "legacy": False, "retires": "", "priority": -1}
+
+
+async def model_catalog(ctx: Context) -> dict[str, Any]:
+    """所有可用账号的模型选择器目录合在一起（见 cra/protocol/models.py），5 分钟内用缓存。"""
     async with ctx.catalog_lock:
         return await _catalog(ctx)
 
 
-async def _catalog(ctx: Context) -> list[dict[str, Any]]:
+async def _catalog(ctx: Context) -> dict[str, Any]:
     accounts = ctx.pool.usable()
     ids = tuple(sorted(a["id"] for a in accounts))
     stamp, cached = ctx.models_cache
     if ctx.catalog_accounts != ids:
-        cached = []
+        cached = {}
     if cached and time.time() - stamp < 300:
         return cached
-    models = {"auto": {"slug": "auto", "title": "Auto", "efforts": []}}
     slots = asyncio.Semaphore(4)
 
     async def fetch(account):
         try:
-            async with slots, asyncio.timeout(8):
+            async with slots, asyncio.timeout(12):
                 client = await ctx.pool.client(account)
-                return await client.models()
+                found = await client.models()
+                return found if isinstance(found, dict) else {"models": [_plain(m) for m in found]}
         except (UpstreamError, TimeoutError):
-            return []
+            return {}
 
-    for items in await asyncio.gather(*(fetch(a) for a in accounts)):
-        for item in items:
-            current = models.setdefault(item["slug"], {**item, "efforts": []})
-            current.setdefault("labels", {}).update(item.get("labels", {}))
-            for preset in item.get("presets", []):
-                if preset not in current.setdefault("presets", []):
-                    current["presets"].append(preset)
-            for effort in item.get("efforts", []):
-                if effort not in current["efforts"]:
-                    current["efforts"].append(effort)
-    if len(models) > 1:
-        cached = list(models.values())
+    merged = catalogs.merge([c for c in await asyncio.gather(*(fetch(a) for a in accounts)) if c])
+    merged["models"] = [AUTO, *(m for m in merged["models"] if m["slug"] != "auto")]
+    if len(merged["models"]) > 1:
         ctx.catalog_accounts = ids
-        ctx.models_cache = (time.time(), cached)
-    return cached or list(models.values())
+        ctx.models_cache = (time.time(), merged)
+        return merged
+    return cached or merged
+
+
+def _plain(item: dict[str, Any]) -> dict[str, Any]:
+    """只给了 slug、title、efforts 的简单目录（测试替身）补成选择器的一项。"""
+    slug, title = str(item["slug"]), str(item.get("title") or item["slug"])
+    efforts = list(item.get("efforts") or [])
+    labels = {e: (item.get("labels") or {}).get(e) or catalogs.EFFORT_NAMES.get(e, e) for e in efforts}
+    options = [{"model": slug, "effort": e, "label": labels[e]} for e in efforts] or [{"model": slug, "effort": "", "label": "默认"}]
+    return {"slug": slug, "title": title, "short": catalogs.short_title(title), "efforts": efforts, "labels": labels,
+            "default_effort": "", "options": options, "legacy": bool(item.get("legacy")), "retires": "", "priority": 0}
 
 
 def model_choice(ctx: Context, model: Any = None, effort: str = "") -> tuple[str, str]:
+    """请求里的模型和档位；没写或写 default 用后台保存的。档位换成网页版的名字，并调到这个模型有的档位上。"""
     if model and model != "default":
-        return str(model), effort
-    saved = json.loads(ctx.store.setting("model_choice", '["auto", ""]'))
-    return saved[0], effort or saved[1]
+        chosen, level = str(model), effort
+    else:
+        saved = json.loads(ctx.store.setting("model_choice", '["auto", ""]'))
+        chosen, level = saved[0], effort or saved[1]
+    level = catalogs.normalize_effort(level)
+    return chosen, catalogs.fit_effort(ctx.models_cache[1] or {}, chosen, level)
 
 
 class ApiError(Exception):

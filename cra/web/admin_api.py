@@ -22,6 +22,7 @@ from ..protocol.proof import timezone_info
 from ..store import now
 from ..upstream.auth import OAUTH_CLIENTS, TokenRefreshError, refresh_access_token, refresh_from_session
 from ..upstream.errors import UpstreamError
+from ..protocol import models as catalogs
 from .common import ApiError, client_ip, ctx_of, model_catalog, model_choice, read_json, upstream_response
 
 router = APIRouter(prefix="/admin/api")
@@ -442,7 +443,7 @@ async def test_direct(request: Request):
 
 @router.get("/models", dependencies=[Depends(require_admin)])
 async def available_models(request: Request):
-    return {"models": await model_catalog(ctx_of(request))}
+    return await model_catalog(ctx_of(request))
 
 
 @router.get("/settings", dependencies=[Depends(require_admin)])
@@ -471,7 +472,7 @@ async def settings_update(request: Request):
         choice = body["model_choice"]
         if not isinstance(choice, list) or len(choice) != 2 or not all(isinstance(v, str) for v in choice):
             raise ApiError(400, "bad_model", "请指定模型和档位")
-        if not any(m["slug"] == choice[0] and choice[1] in ["", *m["efforts"]] for m in await model_catalog(ctx)):
+        if not catalogs.supports(await model_catalog(ctx), choice[0], choice[1]):
             raise ApiError(400, "bad_model", "当前账号不支持这个模型或档位")
         ctx.store.set_setting("model_choice", json.dumps(choice))
     if "default_proxy" in body:

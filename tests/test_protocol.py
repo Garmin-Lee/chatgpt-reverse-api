@@ -312,12 +312,14 @@ def test_conversation_payload():
     assert sent["content"]["parts"][-1] == "看图"
     assert [a["id"] for a in sent["metadata"]["attachments"]] == ["file-abc12345", "file-def67890"]
     assert payload["conversation_id"] == "conv-1" and payload["parent_message_id"] == "p-1"
-    assert payload["history_and_training_disabled"] is False and payload["thinking_effort"] == "extended"
+    assert payload["history_and_training_disabled"] is False and payload["thinking_effort"] == "xhigh"
     assert payload["timezone_offset_min"] == -480
     plain = conversation_payload([OutgoingMessage(role="user", text="hi")], temporary=True)
     assert plain["history_and_training_disabled"] is True and "conversation_id" not in plain
     assert plain["messages"][0]["content"] == {"content_type": "text", "parts": ["hi"]}
-    assert normalize_effort("low") == "" and normalize_effort("high") == "extended"
+    assert normalize_effort("low") == "min" and normalize_effort("medium") == "standard"
+    assert normalize_effort("high") == "extended" and normalize_effort("XHigh") == "xhigh" and normalize_effort("max") == "max"
+    assert normalize_effort("turbo") == ""
 
 
 # ---- 错误 ----

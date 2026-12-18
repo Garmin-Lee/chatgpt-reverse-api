@@ -10,7 +10,7 @@
 ChatGPT 网页版（chatgpt.com）的非官方接口服务。用你自己的 ChatGPT 账号，对外提供：
 
 - **OpenAI 兼容接口**：`/v1/chat/completions`、`/v1/models`，现成的 OpenAI SDK 和各类客户端直接能用；
-- **原生接口**：网页版的“正常会话”（留在账号里、能接着问）、文件上传下载、接回被打断的回答、配图和引用来源、思考与工具步骤；
+- **Responses 接口**：照 OpenAI 的 Responses API（`/v1/responses`、`/v1/conversations`、`/v1/files`、`/v1/containers`）做的，用网页版的“正常会话”：能接着问、取回和接回回答、后台模式；思考摘要、联网搜索和来源、代码解释器、生成图片都是标准的输出项；
 - **管理后台**：管理账号池、调用密钥、出口代理，查看调用记录和用量。
 
 > [!WARNING]
@@ -65,12 +65,11 @@ ChatGPT 网页版（chatgpt.com）的非官方接口服务。用你自己的 Cha
 
 - 流式与非流式；图片输入（OpenAI 格式的 `image_url`，data URL）。
 - 流式输出的增量是**正确的增量**：上游改写已经输出的文字（比如引用标注补全、整段替换）时，只发变化的部分，不会把整段重发一遍。
-- 调用工具（Python、联网搜索等）的代码和输出不会混进正文，单独作为 `tool` 事件给出；回答到一半又开始思考时给出 `thinking` 事件。
-- 正文里的引用、链接标注整理成可读的文字（链接变成 Markdown 链接）。
-- 网页版的正常会话：会话留在账号里，带 `conversation_id` 接着问；也可以用临时会话（不留记录）。
-- 按会话读回：接回被打断的回答（`done / pending / none`）、每条回答的配图（AsyncImage）和引用来源（Cite）、每一轮的思考步骤（思考摘要、开场白、联网搜索的网站、Python 代码 / 输出 / 图片）。
-- 删除会话（和网页上删除一样）。
-- 文件：上传给某个账号、按 file_id 下载；回答配图（images.openai.com）和网站图标经服务端出口代取。
+- 调用工具（Python、联网搜索、生成图片等）的代码和输出不会混进正文：在 Responses 接口里是单独的输出项（`code_interpreter_call`、`web_search_call`、`image_generation_call`），思考摘要是 `reasoning`。
+- 正文里的引用、链接标注整理成可读的文字（链接变成 Markdown 链接）；联网来源是 `url_citation` 标注。
+- 网页版的正常会话：会话留在账号里，用 `previous_response_id` 或 `conversation` 接着问；也可以用临时会话（不留记录）。
+- 回答存下来以后能取回；连接断过、服务重启过的回答，取的时候去网页版读回来。也能列出整段会话的内容（包括不是经过这个接口建的会话）、删除会话。
+- 文件：上传给某个账号、按 file_id 下载；代码解释器生成的文件按容器文件下载；回答配图（images.openai.com）和网站图标经服务端出口代取。
 
 **管理后台**
 
@@ -139,6 +138,11 @@ from openai import OpenAI
 client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="sk-cra-你的调用密钥")
 reply = client.chat.completions.create(model="auto", messages=[{"role": "user", "content": "你好"}])
 print(reply.choices[0].message.content)
+
+# Responses 接口（网页版的正常会话，能接着问）
+first = client.responses.create(model="auto", input="记住：暗号是 42")
+second = client.responses.create(model="auto", input="暗号是多少？", previous_response_id=first.id)
+print(second.output_text)
 ```
 
 ## 添加账号
@@ -230,138 +234,116 @@ Authorization: Bearer sk-cra-xxxxxxxx
 | `model` | 网页版的模型名，`auto` 表示用账号的默认模型。可用的名字见 `/v1/models` |
 | `stream` | 流式（SSE）；`stream_options.include_usage` 为 true 时最后多一个带 `usage` 的块 |
 | `store` | 默认 `false`：用临时会话，不留在账号的聊天记录里。设为 `true` 用正常会话 |
-| `reasoning_effort` / `reasoning.effort` | 可选档位见模型列表的 `thinking_efforts`。轻度为 `min`，标准为 `standard`，深度为 `extended`，兼容 `high` 和 `xhigh` |
+| `reasoning_effort` / `reasoning.effort` | 网页版的 5 档：`min`（轻度）、`standard`（中）、`extended`（高）、`xhigh`（极高）、`max`（最高）。OpenAI 的写法也认：`minimal` / `low` → 轻度，`medium` → 中，`high` → 高。模型没有这一档时用它有的、不超过这一档的最高一档（旧模型只有中、高） |
 | `include_reasoning` | 为 true 时把网页版的思考摘要放在 `reasoning_content`（流式在 delta 里） |
 
 - `messages` 里的 `system` / `developer` / `user` / `assistant` 原样转给网页版；`tool` 消息会作为用户消息转过去（网页版不支持外部函数调用）。
 - 图片用 `{"type": "image_url", "image_url": {"url": "data:image/png;base64,..."}}`，会先上传到这次选中的账号再发送。
-- 每次请求都把 `messages` 整段发给网页版（和普通的 OpenAI 接口一样，不靠服务端记上下文）。要用网页版自己的会话上下文，用下面的原生接口。
+- 每次请求都把 `messages` 整段发给网页版（和普通的 OpenAI 接口一样，不靠服务端记上下文）。要用网页版自己的会话上下文，用下面的 Responses 接口。
 - `usage` 里的 token 数是估算的（按字符数）。
-- 流式时，上游改写已经发出的文字，OpenAI 的格式没法“撤回”，只会补发新出现的部分；需要精确同步的场景请用原生接口（带 `back` 字段）。
+- 流式时，上游改写已经发出的文字，OpenAI 的格式没法“撤回”，只会补发新出现的部分；需要精确同步的场景请用 Responses 接口（带 `chatgpt.back`）。
 
 #### `GET /v1/models`
 
-总览中的快捷滑杆组合了账号返回的最新版本可用预设和已验证的 Astra 档位。这个组合由本项目生成，顺序可能与不同账号的网页界面有差异。点击模型名称可单独选择其他模型，闪电切回快捷选择，复位按钮恢复已保存的设置。拖动后点保存才会生效。
+和网页版的模型选择器一样（网页现在从新、旧两份模型目录拼出选择器，这里也一样）：
 
 | 字段 | 含义 |
 | --- | --- |
-| `presets` | 上游已启用版本提供的可用预设，包含版本、顺序、显示名和档位 |
-| `thinking_efforts` | 模型目录的档位及已核实的补充档位 |
-| `effort_labels` | 显示名称。GPT-6.3 Astra 的轻度为 `min`，最高为 `max` |
+| `data[].legacy` | `false` 是选择器主列表：每个系列（Astra、Sol、Terra、Luna）最新的一个；`true` 是“旧版模型”里的，按版本号从新到旧 |
+| `data[].retires` | 将要下线的日期（如 `2026-12-23`），没有就是 `null` |
+| `data[].thinking_efforts`、`effort_labels` | 这个模型的档位和网页滑杆上的名字（轻度 / 中 / 高 / 极高 / 最高） |
+| `data[].default_effort` | 网页上选这个模型时默认的档位 |
+| `data[].options` | 这个模型的滑杆：按顺序的 `{model, effort, label}`。旧目录的模型（GPT-6、GPT-5.6）一条滑杆跨两个模型：即时是 `gpt-6-instant`，中、高是 `gpt-6-thinking` |
+| `slider` | 网页上“默认”那条滑杆：每一档的 `{model, effort, label, caption}`（`caption` 是滑杆上方显示的模型名，和网页一样，前几档写的是旧目录“最新”一组的名字） |
+| `default` | 账号的默认模型和档位 |
+
+管理后台总览的“默认模型”和网页的选择器一样：点模型名打开“选择模型”（默认、主列表、旧版模型），闪电切回“默认”滑杆，复位按钮恢复已保存的设置，点保存才生效。
 
 上游有时仅返回后台生成通知。普通会话会按原提问编号等待结果，临时会话若无法回读则会返回错误。服务不会为了取回答案擅自把临时会话改为保留历史。
 
-汇总可用账号的模型和档位。管理后台总览可以保存默认模型和档位，两个对话接口省略模型或传 `default` 即使用该设置。显式传 `auto` 由上游选择。用 `GET /v1/models/default` 查询当前默认值。
+汇总可用账号的模型和档位。管理后台总览可以保存默认模型和档位，对话接口省略模型或传 `default` 即使用该设置。显式传 `auto` 由上游选择。用 `GET /v1/models/default` 查询当前默认值。
 
 请求 `gpt-6.3-astra-wm` 时，收到明确的模型额度耗尽错误会记住该账号的恢复时间（缺省 15 分钟）。新会话优先使用还有额度的账号，全部可用账号额度耗尽后改用 `gpt-6-2-instant`。绑定账号的会话和附件只在原账号使用，其他账号还有额度时返回原账号限额错误。已开始输出的请求不重放。
 
-管理后台「账号」按账号读取 5 小时、每周等实际用量窗口、重置时间、余额和 Astra 可用状态。数据在内存缓存 60 秒，支持逐行刷新。上游没有返回的额度不推算。Astra 调度优先参考模型可用状态，通用窗口用量不直接当成模型限额。两个对话接口可指定 `fallback_model: "gpt-6.2-sol-wm"` 改用 Sol 兜底，查询默认模型时可传同名查询参数。
+管理后台「账号」按账号读取 5 小时、每周等实际用量窗口、重置时间、余额和 Astra 可用状态。数据在内存缓存 60 秒，支持逐行刷新。上游没有返回的额度不推算。Astra 调度优先参考模型可用状态，通用窗口用量不直接当成模型限额。对话接口可指定 `fallback_model: "gpt-6.2-sol-wm"`（Responses 接口写在 `chatgpt.fallback_model`）改用 Sol 兜底，查询默认模型时可传同名查询参数。
 
-### 原生接口
+### Responses 接口
 
-原生接口面向自己写的程序：使用网页版的**正常会话**（默认留在账号里），会话和文件都属于某一个账号，所以返回里会带 `account`，接着问、取文件、读会话时要带回来。
+照 OpenAI 的 [Responses API](https://platform.openai.com/docs/api-reference/responses) 做的：路径、请求、返回和流式事件都是官方的格式，官方 SDK（`client.responses.create`、`client.responses.stream`、`client.conversations`、`client.files`）直接能用。背后是网页版的会话，所以和官方接口有这些不同：
 
-#### `POST /api/chat`：发一句话（SSE）
+- `store` 默认 `true`：用网页版的**正常会话**（留在账号的聊天记录里，网页上看得到）。`store: false` 用临时会话，不留记录、不能接着问、取不回来。
+- 模型、思考档位、联网搜索、代码解释器、生成图片都由网页版决定；`tools` 里的 `web_search`、`code_interpreter`、`image_generation` 等内置工具会被接受但不起作用。**不支持自定义函数工具**（`function`、`custom`、`mcp` 等返回 400）：网页版不能调用你这边的函数。
+- `temperature`、`max_output_tokens`、`text.format` 等只是原样写回，不影响回答。`usage` 里的 token 数是估算的（按字符数）。
+- 网页版独有、官方格式里没有位置的信息放在各处的 **`chatgpt` 字段**里（官方 SDK 会原样保留在 `model_extra` 里），见下文。
 
-请求体：
+#### `POST /v1/responses`
 
-```json
-{
-  "text": "这道题怎么做？",
-  "files": [{"file_id": "file-xxxx", "name": "a.png", "mime": "image/png", "size": 1234, "width": 800, "height": 600}],
-  "conversation_id": "",
-  "parent_message_id": "",
-  "account": "",
-  "model": "auto",
-  "temporary": false,
-  "effort": "",
-  "reasoning": false
-}
+```bash
+curl http://127.0.0.1:8080/v1/responses \
+  -H "Authorization: Bearer sk-cra-你的调用密钥" -H "Content-Type: application/json" \
+  -d '{"model": "auto", "input": "你好", "stream": true, "reasoning": {"summary": "auto"}}'
 ```
 
 | 字段 | 说明 |
 | --- | --- |
-| `text` | 这一句的文字 |
-| `files` | 先用 `/api/files` 上传得到的文件信息（原样放进来；图片带上宽高才会按图片发送） |
-| `conversation_id` | 接着问时带上；新会话不带 |
-| `parent_message_id` | 接在哪条消息后面；不带时用会话当前的最后一条 |
-| `account` | 会话 / 文件所在的账号。带了 `conversation_id` 或 `files` 时必填；新会话不带则自动挑一个 |
-| `temporary` | `true` 用临时会话 |
-| `effort` | 传该模型支持的思考档位，如 `min`、`standard` 或 `extended` |
-| `reasoning` | `true` 时推送思考摘要（`reasoning` 事件） |
+| `input` | 字符串，或消息数组：内容可以是 `input_text`、`input_image`（`file_id`，或 `image_url` 写 data URL）、`input_file`（`file_id` / `file_data` / `file_url`）。`function_call_output` 作为用户消息转过去 |
+| `instructions` | 作为 system 消息放在这一次最前面（接着问时不会自动带上上一次的） |
+| `model`、`reasoning.effort` | 同 `/v1/chat/completions`：不传或传 `default` 用后台设置，`auto` 由上游选择；档位见上面 `reasoning_effort` 一行 |
+| `previous_response_id` | 接在那个回答后面问（同一段网页版会话、同一个账号） |
+| `conversation` | 接在会话当前的最后一条后面问；可以是 `POST /v1/conversations` 建的 `conv_…`，也可以直接写网页版的会话编号 |
+| `stream` / `background` | 流式；后台模式立即返回（`status: queued`），之后用 `GET /v1/responses/{id}` 取，或者加 `stream=true&starting_after=n` 接着看事件。后台模式要 `store: true` |
+| `metadata` | 原样存下、返回 |
+| `chatgpt` | 扩展：`account`（指定账号）、`conversation_id` + `parent_message_id`（接着问不是经过这个接口建的网页版会话，要同时写 `account`）、`regenerate: true`（重新回答：`previous_response_id` 或 `parent_message_id` 指要重答的那个回答，接在它的提问前面重新问）、`fallback_model` |
 
-返回 `text/event-stream`，事件依次可能有：
+**输出项**（`output`，和流式时的编号一样，编号 = 前缀 + 网页版消息编号）：
 
-| 事件 | data | 说明 |
+| 网页版 | 输出项 | `chatgpt` 扩展 |
 | --- | --- | --- |
-| `conversation` | `{"conversation_id", "account"}` | 拿到会话编号和所在账号。开始回答前换了账号重试时会再来一次，以最后一次为准 |
-| `text` | `{"delta", "back"}` | 正文：**先删掉末尾 `back` 个字，再接上 `delta`**。只往后长时 `back` 为 0 |
-| `reasoning` | `{"delta", "back"}` | 思考摘要的文字，拼法同上 |
-| `tool` | `{"name", "message_id"}` | 调用了一次工具（代码和输出不进正文） |
-| `thinking` | `{"after_text"}` | 开始思考；`after_text` 为 true 表示回答到一半又开始思考 |
-| `title` | `{"title"}` | 会话标题 |
-| `done` | `{"conversation_id", "message_id", "account", "title", "end_turn", "tool_calls"}` | 结束。`message_id` 是下一句的 parent；`end_turn` 为 false 表示上游提前结束了 |
-| `error` | `{"code", "message", "conversation_id", "account"}` | 出错（已经输出了一部分时，会话编号仍然有效，可以用 `turn` 接口接回） |
+| 思考摘要 | `reasoning`，每段一条 `summary_text`：`**标题**\n\n内容` | `duration_seconds`（“思考了 n 秒”） |
+| 思考前的开场白 | `message`，`phase: "commentary"` | |
+| 回答正文 | `message`，`phase: "final_answer"`；联网来源是 `url_citation` 标注（范围是正文里的 `<Cite …/>` 标签），代码解释器生成的文件链接是 `container_file_citation` 标注 | 标注里的 `ref`、`site`、`date`；消息上的 `async_images`（回答写完以后才搜到的配图） |
+| Python / container.exec | `code_interpreter_call`：`code`、`outputs`（`logs`、`image`） | `reasoning`（是不是思考过程中调用的）、`images`（图片的文件编号）、`failed` |
+| 联网搜索 | `web_search_call`：`action.query` / `sources`、`results` | `count`（搜了几个网站）、`sources`（带站点名）、`reasoning` |
+| 生成图片 | `image_generation_call`（`result` 为空，图片用文件编号取） | `images`、`title` |
+| 别的工具 | `chatgpt_tool_call`：`name`（官方格式里没有对应的类型） | |
 
-长时间没有新内容时会发 `: keep-alive` 注释行保活。开始输出之前就出错（没有账号、令牌失效等），直接返回 HTTP 错误而不是 SSE。
+回答本身的 `chatgpt` 扩展：`account`、`conversation_id`、`question_id`（这一问在网页版上的编号）、`parent_message_id`（接在哪条消息后面）、`message_id`（回答最后一条消息）、`title`（会话标题）、`end_turn`、`tool_calls`、`thinking_seconds`。
 
-拼正文的写法（JavaScript）：
+**流式事件**是官方的那一套：`response.created` → `response.in_progress` → 每个输出项的 `response.output_item.added` / 内容事件 / `response.output_item.done` → `response.completed`（出错是 `response.failed`），都带 `sequence_number`。长时间没有新内容时发 `: keep-alive` 注释行。开始输出之前就出错（没有账号、令牌失效、会话不在了等），直接返回 HTTP 错误而不是事件流。
 
-```js
-if (event === "text") {
-  const { delta, back } = JSON.parse(data);
-  text = (back ? text.slice(0, -back) : text) + delta;
-}
-```
+网页版偶尔会改写已经发出的文字（比如引用标注补全）。事件只能往后加，所以那一条 `response.output_text.delta` 会带 `chatgpt.back`：**先删掉末尾 `back` 个字，再接上 `delta`**；`response.output_text.done` 和最后的 `response.completed` 里的全文总是对的。
 
-#### `GET /api/conversations/{id}/turn`：接回一轮回答
+调用方断开时：`store: true` 的回答在服务里照样收完、存下（网页版那边本来也会答完）；`store: false` 的就停了。
 
-参数：`account`（必填）、`after`（提问前会话停在的那条消息，也就是上一轮 `done` 里的 `message_id`；新会话不传）、`since`（可选，Unix 秒，`after` 找不到时取这个时间之后的最后一句提问）。
+#### `GET /v1/responses/{id}`
 
-```json
-{"state": "done", "text": "……", "tool_calls": 1, "message_id": "……", "title": "……",
- "steps": {"seconds": 12, "reasoning": [...], "visible": [...]}}
-```
+取回回答。还没答完的、出了错的、一小时内答完的，会去网页版读一次会话（同一个回答最多 5 秒一次），**以网页版上存下的为准**：正文、来源、代码输出、配图常常是答完以后才补全的；连接断过、服务重启过的回答也能这样接回来（网页版答完了，状态会从 `in_progress` 或 `failed` 变成 `completed`）。加 `stream=true&starting_after=n` 返回第 n 个事件以后的事件。
 
-`state`：`done` 答完了；`pending` 还在答（`text` 是目前的部分）；`none` 还没看到这一轮的提问。适合连接中断、服务重启之后把回答取回来。
+其余：`POST /v1/responses/{id}/cancel`（取消还在跑的）、`DELETE /v1/responses/{id}`（只删服务里的记录）、`GET /v1/responses/{id}/input_items`、`POST /v1/responses/input_tokens`（估算）。回答记录保存 30 天，只有建它的调用密钥能看到。
 
-#### `GET /api/conversations/{id}/extras`：配图、引用、步骤
+### 会话
 
-参数：`account`（必填）、`steps=1`（同时返回每一轮的思考和工具步骤）。返回当前这一支上有配图、引用或步骤的回答：
+- `POST /v1/conversations`：新建（`metadata`、可选的初始 `items`，第一次提问时一起发出去），返回 `conv_…`。第一次用它提问时才在网页版上建会话。
+- `GET` / `POST`（改 `metadata`）/ `DELETE /v1/conversations/{id}`：删除时网页版上的会话也删掉（和网页上删除一样，设为不可见）。
+- `GET /v1/conversations/{id}/items`：会话当前这一支的内容，用户的提问是 `role: user` 的 `message`（文字和图片的文件编号），回答部分同上面的输出项。支持 `limit`、`order`（默认 `desc`）、`after`。
+- `GET /v1/conversations/{id}/items/{item_id}`。网页版不能只往会话里加内容、也不能删某一条，这两个接口返回 400。
 
-```json
-{
-  "conversation_id": "…", "title": "…", "current_node": "…",
-  "messages": [{
-    "message_id": "…",
-    "head": "回答开头 60 个字（去掉空白）",
-    "images": [{"status": "resolved", "items": [{"thumb": "https://images.openai.com/…", "full": "…", "width": 640, "height": 480, "title": "…", "page": "…"}]}],
-    "citations": {"turn0search3": {"url": "…", "title": "…", "site": "…"}},
-    "steps": {"seconds": 24, "reasoning": [{"type": "thought", "title": "…", "text": "…"}], "visible": [{"type": "python", "code": "…", "output": "…", "images": [{"file_id": "file_…", "width": 800, "height": 600}], "failed": false}]}
-  }]
-}
-```
+`{id}` 也可以直接写网页版的会话编号（不是经过这个接口建的）：服务会确认它在哪个账号上并记下来；可以用查询参数 `account` 指明，不指明就挨个账号试。
 
-- `images`：回答里每个 `<AsyncImage/>` 一项，按出现顺序；回答写完后上游才去搜图，`status` 可能先是 `pending`，过一会再取。
-- `citations`：正文里 `<Cite refs={[…]}/>` 用到的来源。
-- `steps.reasoning`：思考过程中的步骤（`preamble` 开场白、`thought` 思考摘要、`search` 联网搜索 `{count, sources}`、`python` 代码 / 输出 / 图片）；`steps.visible`：思考完以后看得见的 Python（网页版上的“已分析”）。图片用 `/api/files/{file_id}` 取。
+### 文件
 
-#### `DELETE /api/conversations/{id}?account=…`
+- `POST /v1/files`：`multipart/form-data`，字段 `file`、`purpose`。传到一个账号上（可用查询参数 `account` 指定），返回官方的文件对象，`chatgpt` 里有 `account`、`mime`、`width`、`height`。发消息时用 `{"type": "input_image", "file_id": "…"}`。
+- `GET /v1/files`、`GET /v1/files/{id}`、`GET /v1/files/{id}/content`（包括代码解释器画的图、生成的图片）、`DELETE /v1/files/{id}`（只删服务里的记录，网页版没有删除上传文件的接口）。
+- 不是经过这个接口传的文件也能用：发消息时服务用选中的账号把它取回来量一下大小宽高（不重新上传）；取内容时可以用 `account` 指明账号。
 
-删除会话（和网页上删除一样，设为不可见）。
+### 代码解释器生成的文件
 
-#### `POST /api/files`：上传文件
+回答里 `sandbox:/mnt/data/…` 的下载链接，对应官方的容器文件：容器编号是 `cntr_` + 网页版会话编号，文件编号见 `container_file_citation` 标注（`cfile_` + 路径的 base64url）。
 
-两种传法：
+- `GET /v1/containers/{id}`、`GET /v1/containers/{id}/files`（会话里出现过的文件）、`GET /v1/containers/{id}/files/{file_id}`
+- `GET /v1/containers/{id}/files/{file_id}/content`：下载，带 `Content-Disposition` 文件名。可选 `message_id`（写着这个链接的回答），不传就在会话里找。网页版上的文件过一段时间会被清掉，取不到时返回 410。
 
-- JSON：`{"data": "<base64>", "name": "a.png", "mime": "image/png", "account": ""}`
-- 直接传文件：请求体就是文件内容，`Content-Type` 写文件类型，文件名和账号放在查询参数 `?name=a.png&account=acc_…`
-
-不指定账号时自动挑一个。返回 `{"file_id", "name", "mime", "size", "width", "height", "account"}`，发消息时把它原样放进 `files`，并带上同一个 `account`。
-
-#### `GET /api/files/{file_id}?account=…&conversation_id=…`
-
-下载文件（包括思考步骤里 Python 生成的图片）。`conversation_id` 可选，对话里的附件找不到时会用它再试一次。
+### 其他
 
 #### `GET /api/assets/image?url=…`、`GET /api/assets/favicon?domain=…`
 
@@ -401,18 +383,19 @@ pip install -e ".[dev]"
 pytest
 ```
 
-测试不连 ChatGPT：用模拟的网页版事件流和会话文档，覆盖协议解析、增量拼接（包括上游改写文字时的回退）、工具和思考事件、会话读回、工作量证明、接口的认证和各个端点。
+测试不连 ChatGPT：用模拟的网页版事件流和会话文档，覆盖协议解析、增量拼接（包括上游改写文字时的回退）、输出项和流式事件、会话读回、工作量证明、接口的认证和各个端点；Responses 接口还用官方 openai SDK 实际调一遍。
 
 代码结构：
 
 ```
 cra/
-  protocol/   纯解析，不联网：SSE、补丁还原消息、回答拼装、会话文档、工作量证明、turnstile、凭证
+  protocol/   纯解析，不联网：SSE、补丁还原消息、回答拼装、Responses 输出项、会话文档、工作量证明、turnstile、凭证
   upstream/   访问 chatgpt.com：浏览器会话、sentinel、对话流、文件、令牌续期、OAuth
   pool.py     账号池：挑账号、续期、冷却、每个账号的出口
-  service.py  一次对话的调度（换账号、重试），OpenAI 接口和原生接口共用
-  store.py    SQLite：账号、密钥、代理、设置、调用记录
-  web/        HTTP 接口（OpenAI 兼容、原生、管理后台）
+  service.py  一次对话的调度（换账号、重试），两种对话接口共用
+  responses.py  Responses 接口的回答任务：流式事件、存下来、取回时读回网页版
+  store.py    SQLite：账号、密钥、代理、设置、调用记录、回答 / 会话 / 文件在哪个账号上
+  web/        HTTP 接口（OpenAI 兼容、Responses、配图转取、管理后台）
   console/    管理后台页面（原生 JavaScript，无构建步骤）
 ```
 

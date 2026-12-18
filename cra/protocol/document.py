@@ -51,6 +51,8 @@ class TurnResult:
     message_id: str = ""
     title: str = ""
     steps: dict[str, Any] | None = None
+    messages: list[dict[str, Any]] | None = None   # 这一轮回答的消息（按先后，不含提问）
+    question: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         if self.state == "none":
@@ -160,6 +162,8 @@ class ConversationDocument:
             message_id=nodes[-1] if nodes else question,
             title=self.title,
             steps=steps_of([self.message(n) for n in nodes]),
+            messages=[self.message(n) for n in nodes],
+            question=question,
         )
 
     def _find_question(self, after: str, since: float) -> str:
@@ -189,6 +193,16 @@ class ConversationDocument:
             seen.add(nxt)
             node = nxt
         return nodes
+
+    def turns(self) -> list[tuple[str, list[str]]]:
+        """当前这一支按轮分开：[(提问, [回答里的消息…])]，第一句提问之前的（系统消息）不算。"""
+        out: list[tuple[str, list[str]]] = []
+        for node in self.branch():
+            if self._is_user(node):
+                out.append((node, []))
+            elif out:
+                out[-1][1].append(node)
+        return out
 
     # ---- 代码解释器生成的文件 ----
 

@@ -14,6 +14,7 @@ STATUS = {
     "rate_limited": 429,
     "model_quota": 429,
     "bad_request": 400,
+    "file_not_found": 400,     # 发消息时带的文件不在这个账号上
     "no_account": 503,
     "account_unavailable": 409,
     "upstream": 502,

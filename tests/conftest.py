@@ -1,6 +1,7 @@
 """接口测试用的假上游：代替真的 ChatGPT 客户端，按脚本回答，记下收到的请求。"""
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -54,6 +55,9 @@ class FakeClient:
         self.upstream.payloads.append((self.account_id, payload))
         script = self.upstream.next_script()
         for data in script(payload, self):
+            if isinstance(data, (int, float)):   # 脚本里的数字：停一会儿（测取消、后台用）
+                await asyncio.sleep(data)
+                continue
             yield data
 
     async def get_conversation(self, conversation_id: str) -> dict[str, Any]:

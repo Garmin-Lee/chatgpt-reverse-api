@@ -1,4 +1,5 @@
-"""数据存在一个 SQLite 文件里（数据目录下的 cra.db）：账号、调用密钥、代理、设置、调用记录。
+"""数据存在一个 SQLite 文件里（数据目录下的 cra.db）：账号、调用密钥、代理、设置、调用记录，
+以及 Responses 接口记下的回答、会话、文件各在哪个账号上（responses / conversations / files）。
 
 账号的令牌是明文存的：数据目录只应当有运行这个服务的用户能读。
 """
@@ -81,6 +82,43 @@ CREATE TABLE IF NOT EXISTS calls (
     conversation_id TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS calls_at ON calls(at);
+CREATE TABLE IF NOT EXISTS responses (
+    id              TEXT PRIMARY KEY,
+    key_id          TEXT NOT NULL DEFAULT '',
+    created_at      INTEGER NOT NULL DEFAULT 0,
+    updated_at      INTEGER NOT NULL DEFAULT 0,
+    status          TEXT NOT NULL DEFAULT '',
+    account_id      TEXT NOT NULL DEFAULT '',
+    conversation_id TEXT NOT NULL DEFAULT '',
+    question_id     TEXT NOT NULL DEFAULT '',
+    message_id      TEXT NOT NULL DEFAULT '',
+    data            TEXT NOT NULL DEFAULT '{}',
+    input           TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS responses_created ON responses(created_at);
+CREATE TABLE IF NOT EXISTS conversations (
+    id          TEXT PRIMARY KEY,
+    key_id      TEXT NOT NULL DEFAULT '',
+    chatgpt_id  TEXT NOT NULL DEFAULT '',
+    account_id  TEXT NOT NULL DEFAULT '',
+    created_at  INTEGER NOT NULL DEFAULT 0,
+    metadata    TEXT NOT NULL DEFAULT '{}',
+    pending     TEXT NOT NULL DEFAULT '[]',
+    deleted_at  INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS conversations_chatgpt ON conversations(chatgpt_id);
+CREATE TABLE IF NOT EXISTS files (
+    id          TEXT PRIMARY KEY,
+    key_id      TEXT NOT NULL DEFAULT '',
+    account_id  TEXT NOT NULL DEFAULT '',
+    filename    TEXT NOT NULL DEFAULT '',
+    purpose     TEXT NOT NULL DEFAULT '',
+    mime        TEXT NOT NULL DEFAULT '',
+    bytes       INTEGER NOT NULL DEFAULT 0,
+    width       INTEGER NOT NULL DEFAULT 0,
+    height      INTEGER NOT NULL DEFAULT 0,
+    created_at  INTEGER NOT NULL DEFAULT 0
+);
 """
 
 ACCOUNT_FIELDS = {
@@ -281,3 +319,59 @@ class Store:
 
     def prune_calls(self, before: int) -> int:
         return self._run("DELETE FROM calls WHERE at < ?", (before,))
+
+    # ---- Responses 接口：回答、会话、文件 ----
+
+    def _upsert(self, table: str, row: dict[str, Any]) -> None:
+        columns = ", ".join(row)
+        marks = ", ".join("?" for _ in row)
+        updates = ", ".join("%s = excluded.%s" % (k, k) for k in row if k != "id")
+        self._run("INSERT INTO %s (%s) VALUES (%s) ON CONFLICT(id) DO UPDATE SET %s" % (table, columns, marks, updates),
+                  tuple(row.values()))
+
+    def save_response(self, row: dict[str, Any]) -> None:
+        self._upsert("responses", {**row, "updated_at": now()})
+
+    def response(self, response_id: str) -> dict[str, Any] | None:
+        return self._one("SELECT * FROM responses WHERE id = ?", (response_id,))
+
+    def delete_response(self, response_id: str) -> int:
+        return self._run("DELETE FROM responses WHERE id = ?", (response_id,))
+
+    def prune_responses(self, before: int) -> int:
+        return self._run("DELETE FROM responses WHERE created_at < ?", (before,))
+
+    def save_conversation(self, row: dict[str, Any]) -> None:
+        self._upsert("conversations", row)
+
+    def conversation(self, conversation_id: str) -> dict[str, Any] | None:
+        return self._one("SELECT * FROM conversations WHERE id = ?", (conversation_id,))
+
+    def conversation_for(self, chatgpt_id: str, key_id: str) -> dict[str, Any] | None:
+        return self._one("SELECT * FROM conversations WHERE chatgpt_id = ? AND key_id = ? AND deleted_at = 0 "
+                         "ORDER BY created_at LIMIT 1", (chatgpt_id, key_id))
+
+    def save_file(self, row: dict[str, Any]) -> None:
+        self._upsert("files", row)
+
+    def file(self, file_id: str) -> dict[str, Any] | None:
+        return self._one("SELECT * FROM files WHERE id = ?", (file_id,))
+
+    def files(self, key_id: str, *, purpose: str = "", limit: int = 20, after: str = "",
+              order: str = "desc") -> list[dict[str, Any]]:
+        where, args = ["key_id = ?"], [key_id]
+        if purpose:
+            where.append("purpose = ?")
+            args.append(purpose)
+        if after:
+            pivot = self.file(after)
+            if pivot:
+                where.append("(created_at, id) %s (?, ?)" % ("<" if order == "desc" else ">"))
+                args += [pivot["created_at"], pivot["id"]]
+        direction = "DESC" if order == "desc" else "ASC"
+        return self._rows("SELECT * FROM files WHERE %s ORDER BY created_at %s, id %s LIMIT ?"
+                          % (" AND ".join(where), direction, direction), tuple(args) + (limit,))
+
+    def delete_file(self, file_id: str) -> int:
+        return self._run("DELETE FROM files WHERE id = ?", (file_id,))
+

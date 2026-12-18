@@ -46,6 +46,7 @@ class AnswerAssembler:
         self._turn_started = False
         self._live: set[str] = set()
         self._announced: set[str] = set()
+        self.changed = False   # 最近一次 feed 动过这一轮的消息没有（Responses 接口据此重新算输出项）
 
     # ---- 输入 ----
 
@@ -68,6 +69,7 @@ class AnswerAssembler:
             return []
         step = self.decoder.feed(obj)
         out: list[Event] = []
+        self.changed = bool(step.touched or step.created)
         self._conversation(out)
         for raw in step.events:
             self._side_event(raw, out)
@@ -155,6 +157,10 @@ class AnswerAssembler:
 
     def _live_messages(self) -> list[dict[str, Any]]:
         return [self.decoder.message(k) for k in self.decoder.order if k in self._live]
+
+    def live_messages(self) -> list[dict[str, Any]]:
+        """这一轮到目前为止的消息（按先后，不含提问和回放的历史）。"""
+        return self._live_messages()
 
     def _compose_text(self, final: bool) -> str:
         parts: list[str] = []

@@ -10,7 +10,7 @@
     ["calls", "调用记录"],
     ["usage", "用量"],
   ];
-  const ENDPOINTS = { "chat.completions": "OpenAI 对话", "api.chat": "原生对话", "api.files.upload": "上传文件" };
+  const ENDPOINTS = { "chat.completions": "OpenAI 对话", "responses": "Responses", "files.upload": "上传文件", "api.chat": "原生对话（已删）", "api.files.upload": "上传文件（旧）" };
   const state = { version: "", accounts: [], keys: [], proxies: [], logged: false };
 
   // ---------- 小工具 ----------
@@ -368,58 +368,55 @@
         compact ? null : h("td", { class: "right num" }, num(r.out_chars)))))));
   }
 
+  // 默认模型：和网页版的模型选择器一样。上面是滑杆（选中这一档的名字、模型名 ›），点模型名弹出“选择模型”：
+  // 默认（网页的“默认”滑杆）、每个系列最新的模型、旧版模型（子菜单，将下线的写日期）
   function modelCard(choice) {
-    const menu = h("select", { "aria-label": "选择模型", disabled: true });
+    const stroke = { fill: "none", stroke: "currentColor", "stroke-width": 1.7, "stroke-linecap": "round", "stroke-linejoin": "round" };
     const value = h("strong", { "aria-live": "polite" }, "正在读取模型");
-    const caption = h("span", {});
+    const caption = h("button", { type: "button", class: "picker-model", "aria-haspopup": "menu", "aria-expanded": "false", disabled: true });
     const status = h("span", { class: "hint", role: "status" });
     const save = h("button", { class: "btn primary", disabled: true }, "保存");
-    const reset = h("button", { type: "button", title: "恢复已保存的设置", "aria-label": "恢复已保存的设置", disabled: true }, "↺");
+    const reset = h("button", { type: "button", class: "picker-icon", title: "恢复已保存的设置", "aria-label": "恢复已保存的设置", disabled: true },
+      svg("svg", { width: 16, height: 16, viewBox: "0 0 24 24", ...stroke }, svg("path", { d: "M3 12a9 9 0 1 0 3-6.7L3 8" }), svg("path", { d: "M3 3v5h5" })));
+    const mode = h("button", { type: "button", class: "picker-icon", title: "默认", "aria-label": "默认", disabled: true },
+      svg("svg", { width: 16, height: 16, viewBox: "0 0 24 24", ...stroke }, svg("path", { d: "M14 2 4 14h7l-1 8 10-13h-7Z" })));
     const track = h("input", { type: "range", min: "0", step: "1", "aria-label": "推理强度" });
     const fill = h("i", {}), dots = h("div", { class: "ticks" });
     const rail = h("div", { class: "effort-rail", hidden: true }, fill, dots, track);
-    const mode = h("button", { type: "button", title: "快捷选择", "aria-label": "快捷选择", disabled: true },
-      svg("svg", { width: 17, height: 17, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 1.7, "stroke-linejoin": "round" },
-      svg("path", { d: "M14 2 4 14h7l-1 8 10-13h-7Z" })));
+    const menu = h("div", { class: "model-menu", role: "menu", "aria-label": "选择模型", hidden: true });
+    const older = h("div", { class: "model-menu older", role: "menu", "aria-label": "旧版模型", hidden: true });
+    const picker = h("div", { class: "picker" },
+      h("div", { class: "picker-head" }, mode, h("div", { class: "picker-value" }, value, caption), reset), rail, menu, older);
+    const check = () => svg("svg", { class: "model-check", width: 16, height: 16, viewBox: "0 0 24 24", ...stroke, "stroke-width": 2 }, svg("path", { d: "m5 12.5 4.5 4.5L19 7.5" }));
+    const chevron = () => svg("svg", { class: "model-chevron", width: 14, height: 14, viewBox: "0 0 24 24", ...stroke, "stroke-width": 2 }, svg("path", { d: "m9 6 6 6-6 6" }));
+    const retires = date => { const m = /^\d{4}-(\d{2})-(\d{2})/.exec(date || ""); return m ? "将于 " + Number(m[1]) + "月" + Number(m[2]) + "日 下线" : ""; };
     let pending = choice;
-    api("GET", "/models").then(({ models }) => {
-      const astra = models.find(m => m.slug === "gpt-6.3-astra-wm");
-      const quick = models.flatMap(m => (m.presets || []).filter(p => p.version === "latest")
-        .map(p => ({ ...p, m }))).sort((a, b) => a.order - b.order);
-      if (astra) for (const effort of ["min", "max"]) {
-        if (astra.efforts.includes(effort) && !quick.some(p => p.m === astra && p.effort === effort))
-          quick.push({ m: astra, effort, label: astra.labels?.[effort] || (effort === "min" ? "轻度" : "最高") });
-      }
-      if (quick.length) menu.add(new Option("快捷选择", "@quick"));
-      for (const m of models) {
-        const duplicate = models.some(x => x !== m && x.title === m.title);
-        menu.add(new Option((m.title || m.slug) + (duplicate ? " · " + m.slug : ""), m.slug));
-      }
-      let options = [];
+    api("GET", "/models").then(({ models, slider }) => {
+      const quick = slider || [];
+      let current = null, options = [];   // current 为 null 时是“默认”滑杆
+      const close = () => { menu.hidden = older.hidden = true; caption.setAttribute("aria-expanded", "false"); };
       const paint = () => {
         const point = options[Number(track.value)];
         if (!point) return;
-        pending = [point.m.slug, point.effort];
+        pending = [point.model, point.effort];
         value.textContent = point.label;
-        caption.textContent = (point.m.title || point.m.slug).replace(/^GPT-/, "") + " ›";
-        track.setAttribute("aria-valuetext", point.m.title + " " + point.label);
+        caption.replaceChildren(current ? current.short : point.caption || "", chevron());
+        track.setAttribute("aria-valuetext", (current ? current.title : "默认 " + (point.caption || "")) + " " + point.label);
         const fraction = Number(track.value) / Math.max(1, options.length - 1);
-        fill.style.width = "calc(" + fraction * 100 + "% + " + (11 - 22 * fraction) + "px)";
+        fill.style.width = "calc(" + fraction * 100 + "% + " + (14 - 28 * fraction) + "px)";
         [...dots.children].forEach((dot, index) => dot.classList.toggle("on", index <= Number(track.value)));
         status.textContent = "";
         save.disabled = false;
       };
-      const select = (id, index) => {
-        menu.value = id;
-        const m = models.find(x => x.slug === id);
-        options = id === "@quick" ? quick : m ? ["", ...m.efforts].map(effort => ({
-          m, effort, label: m.labels?.[effort] || effort || (m.efforts.length ? "模型默认" : "默认")
-        })) : [];
+      const show = (entry, index) => {
+        current = entry;
+        options = entry ? entry.options : quick;
+        mode.classList.toggle("on", !entry);
         rail.hidden = options.length < 2;
         if (!options.length || index < 0 || index >= options.length) {
           save.disabled = true;
           value.textContent = "原设置暂不可用";
-          caption.textContent = "选择模型 ›";
+          caption.replaceChildren("选择模型", chevron());
           rail.hidden = true;
           return;
         }
@@ -428,17 +425,48 @@
         dots.replaceChildren(...options.map(() => h("b", {})));
         paint();
       };
-      const restore = () => {
-        const index = quick.findIndex(p => p.m.slug === choice[0] && p.effort === choice[1]);
-        const m = models.find(x => x.slug === choice[0]);
-        if (index >= 0) select("@quick", index);
-        else select(choice[0], ["", ...(m?.efforts || [])].indexOf(choice[1]));
+      const choose = entry => {
+        const index = entry.options.findIndex(o => o.model === entry.slug && o.effort === entry.default_effort);
+        show(entry, Math.max(0, index));
+        close();
       };
-      reset.disabled = menu.disabled = false;
+      const row = (title, note, on, click, tail) => h("button", {
+        type: "button", role: "menuitemradio", "aria-checked": String(on), class: "model-row" + (on ? " on" : ""), onclick: click },
+        h("span", { class: "model-name" }, title, note ? h("small", {}, note) : null), on ? check() : tail || null);
+      const draw = () => {
+        const main = models.filter(m => !m.legacy), legacy = models.filter(m => m.legacy);
+        menu.replaceChildren(h("div", { class: "model-menu-title" }, "选择模型"),
+          quick.length ? row("默认", "", !current, () => { show(null, 0); close(); }) : null,
+          ...main.map(m => row(m.title, retires(m.retires), current === m, () => choose(m))),
+          legacy.length ? h("hr", {}) : null,
+          legacy.length ? h("button", { type: "button", class: "model-row more" + (legacy.includes(current) ? " on" : ""), "aria-haspopup": "menu",
+            onclick: event => { event.stopPropagation(); older.hidden = !older.hidden; } }, h("span", { class: "model-name" }, "旧版模型"), chevron()) : null);
+        older.replaceChildren(...legacy.map(m => row(m.title, retires(m.retires), current === m, () => choose(m))));
+      };
+      const restore = () => {
+        const index = quick.findIndex(o => o.model === choice[0] && o.effort === choice[1]);
+        if (index >= 0) return show(null, index);
+        const entry = models.find(m => m.options.some(o => o.model === choice[0] && o.effort === choice[1]))
+          || models.find(m => m.slug === choice[0] && choice[1] === "");
+        if (!entry) return show(models.find(m => m.slug === choice[0]) || null, -1);
+        const at = entry.options.findIndex(o => o.model === choice[0] && o.effort === choice[1]);
+        show(entry, at >= 0 ? at : Math.max(0, entry.options.findIndex(o => o.effort === entry.default_effort)));
+      };
+      caption.onclick = event => {
+        event.stopPropagation();
+        const open = menu.hidden;
+        close();
+        if (!open) return;
+        draw();
+        menu.hidden = false;
+        caption.setAttribute("aria-expanded", "true");
+      };
+      document.addEventListener("click", event => { if (!picker.contains(event.target)) close(); });
+      picker.addEventListener("keydown", event => { if (event.key === "Escape") { close(); caption.focus(); } });
+      caption.disabled = reset.disabled = false;
       mode.disabled = !quick.length;
-      mode.onclick = () => select("@quick", 0);
-      menu.onchange = () => select(menu.value, 0);
-      reset.onclick = restore;
+      mode.onclick = () => { show(null, 0); close(); };
+      reset.onclick = () => { restore(); close(); };
       track.oninput = paint;
       restore();
     }).catch(err => { value.textContent = "读取失败"; status.textContent = err.message; });
@@ -454,8 +482,7 @@
     };
     return h("div", { class: "card" },
       h("div", { class: "card-head" }, h("h2", {}, "默认模型"), status, save),
-      h("div", { class: "card-body" }, h("div", { class: "picker" },
-        h("div", { class: "picker-head" }, mode, h("label", {}, value, caption, menu), reset), rail)));
+      h("div", { class: "card-body" }, picker));
   }
 
   async function viewOverview(main) {
