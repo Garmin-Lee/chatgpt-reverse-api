@@ -46,7 +46,7 @@ from ..service import INSTANT, ChatRequest
 from ..store import now
 from ..upstream.errors import UpstreamError
 from ..upstream.payload import Attachment, OutgoingMessage
-from .common import (ApiError, Caller, CallLog, ctx_of, error_response, model_choice, read_json, require_key, sse,
+from .common import (ApiError, Caller, CallLog, ctx_of, default_asked, error_response, model_choice, read_json, require_key, sse,
                      upstream_response)
 from .openai_api import ROLE_MAP, _image_bytes
 
@@ -345,7 +345,9 @@ async def create_response(request: Request, caller: Caller = Depends(require_key
                              conversation=conversation_record)
     req = ChatRequest(messages=parsed.messages, model=model, fallback_model=ext.get("fallback_model") or body.get("fallback_model") or INSTANT,
                       conversation_id=conversation_id, parent_message_id=parent, account_id=account, temporary=not store_flag,
-                      effort=effort, service_tier=tier, reasoning=True, regenerate=regenerate, snapshots=True)
+                      effort=effort, service_tier=tier, reasoning=True, regenerate=regenerate, snapshots=True,
+                      **default_asked(body.get("model"), str(reasoning.get("effort") or body.get("reasoning_effort") or ""),
+                                      body.get("service_tier")))
     log = CallLog(request, caller, "responses", model=model, stream=stream, in_chars=parsed.chars)
     run = ResponseRun(response=response, key_id=caller.key_id, store=store_flag, background=background, request=req,
                       in_chars=estimate_tokens("".join(m.text for m in parsed.messages)), file_url=_file_url(request),

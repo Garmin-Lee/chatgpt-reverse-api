@@ -59,16 +59,8 @@ async def _catalog(ctx: Context) -> dict[str, Any]:
     slots = asyncio.Semaphore(4)
 
     async def fetch(account):
-        try:
-            async with slots, asyncio.timeout(12):
-                client = await ctx.pool.client(account)
-                found = await client.models()
-                if isinstance(found, dict):
-                    return found
-                plain = [_plain(m) for m in found]
-                return {"models": plain, "slugs": {m["slug"]: m["efforts"] for m in plain}}
-        except (UpstreamError, TimeoutError):
-            return {}
+        async with slots:
+            return await ctx.pool.catalog(account)
 
     merged = catalogs.merge([c for c in await asyncio.gather(*(fetch(a) for a in accounts)) if c])
     if not any(m["slug"] == "auto" and m.get("range") for m in merged["models"]):
@@ -78,19 +70,6 @@ async def _catalog(ctx: Context) -> dict[str, Any]:
         ctx.models_cache = (time.time(), merged)
         return merged
     return cached or merged
-
-
-def _plain(item: dict[str, Any]) -> dict[str, Any]:
-    """只给了 slug、title、efforts 的简单目录（测试替身）补成选择器的一项。"""
-    slug, title = str(item["slug"]), str(item.get("title") or item["slug"])
-    efforts = list(item.get("efforts") or [])
-    labels = {e: (item.get("labels") or {}).get(e) or catalogs.EFFORT_NAMES.get(e, e) for e in efforts}
-    short = catalogs.short_title(title)
-    options = [{"model": slug, "effort": e, "label": labels[e], "caption": short} for e in efforts] \
-        or [{"model": slug, "effort": "", "label": "默认", "caption": short}]
-    return {"slug": slug, "title": title, "short": short, "efforts": efforts, "labels": labels,
-            "default_effort": "", "options": options, "legacy": bool(item.get("legacy")), "retires": "", "priority": 0,
-            "range": False}
 
 
 def model_choice(ctx: Context, model: Any = None, effort: str = "", tier: Any = "") -> tuple[str, str, str]:
@@ -104,6 +83,12 @@ def model_choice(ctx: Context, model: Any = None, effort: str = "", tier: Any = 
     catalog = ctx.models_cache[1] or {}
     chosen, level = catalogs.resolve(catalog, chosen, catalogs.normalize_effort(level))
     return chosen, level, catalogs.fit_tier(catalog, chosen, level, speed)
+
+
+def default_asked(model: Any, effort: str = "", tier: Any = "") -> dict[str, Any]:
+    """给 ChatRequest：请求有没有指定模型，以及它自己写的档位、速度（账号单独设了默认模型时用，见 service.run_chat）。"""
+    return {"use_default": not model or model == "default", "asked_effort": catalogs.normalize_effort(effort),
+            "asked_tier": catalogs.normalize_tier(tier)}
 
 
 class ApiError(Exception):

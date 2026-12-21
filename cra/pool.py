@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from typing import Any, Callable
 
 from .config import Settings
+from .protocol import models as catalogs
 from .protocol.credentials import token_facts
 from .store import Store, now
 from .upstream.auth import TokenRefreshError, refresh_access_token, refresh_from_session
@@ -51,6 +53,36 @@ class AccountPool:
         self._inflight: dict[str, int] = {}
         self._usage: dict[str, dict[str, Any]] = {}
         self._usage_locks: dict[str, asyncio.Lock] = {}
+        self._catalogs: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._catalog_locks: dict[str, asyncio.Lock] = {}
+
+    async def catalog(self, account: dict[str, Any]) -> dict[str, Any]:
+        """这个账号自己的模型选择器目录（套餐不同，目录不同），5 分钟内用缓存；取不到用上一次的。"""
+        key = account["id"]
+        async with self._catalog_locks.setdefault(key, asyncio.Lock()):
+            stamp, cached = self._catalogs.get(key, (0.0, {}))
+            if cached and time.time() - stamp < 300:
+                return cached
+            try:
+                async with asyncio.timeout(12):
+                    client = await self.client(account)
+                    found = await client.models()
+            except (UpstreamError, TimeoutError):
+                return cached
+            found = found if isinstance(found, dict) else catalogs.plain(found)
+            if found.get("models"):
+                self._catalogs[key] = (time.time(), found)
+            return found or cached
+
+    def own_choice(self, account: dict[str, Any]) -> tuple[str, str, str] | None:
+        """这个账号自己的默认（模型、档位、速度）；没单独设返回 None（用总的默认）。"""
+        try:
+            saved = json.loads(account.get("model_choice") or "null")
+        except ValueError:
+            return None
+        if not isinstance(saved, list) or len(saved) < 2 or not saved[0]:
+            return None
+        return str(saved[0]), str(saved[1]), str(saved[2]) if len(saved) > 2 else ""
 
     async def quota(self, account: dict[str, Any], force: bool = False) -> dict[str, Any]:
         key = account["id"]

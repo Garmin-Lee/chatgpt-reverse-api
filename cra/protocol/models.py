@@ -15,6 +15,10 @@
 
 滑杆的每一档还带 tiers：除了标准以外还能选的速度（网页滑杆左上角的闪电就是“快速”，用量更高），
 请求里写 service_tier（fast）就是打开它。
+
+有的套餐（Go、免费）没有滑杆，输入框上只有一个“思考”开关：目录里这一项只有“即时”一档，
+思考用的模型写在 categories 里（model_lane 以 thinking 开头的那一类）。这里把它接成第二档
+（label“思考”，think 为真），请求里带了档位（不是最低档）就是打开思考。
 """
 
 from __future__ import annotations
@@ -78,6 +82,28 @@ def _slugs(data: dict[str, Any]) -> dict[str, list[str]]:
     return out
 
 
+def _thinking_models(data: dict[str, Any]) -> list[str]:
+    """输入框上“思考”开关用的模型（categories 里 model_lane 以 thinking 开头的）。"""
+    return [str(c["default_model"]) for c in _dicts(data.get("categories"))
+            if str(c.get("model_lane") or "").startswith("thinking") and c.get("default_model")]
+
+
+def plain(items: Any) -> dict[str, Any]:
+    """只给了 slug、title、efforts 的简单列表（测试替身）补成目录。"""
+    entries = []
+    for item in _dicts(items):
+        slug, title = str(item["slug"]), str(item.get("title") or item["slug"])
+        efforts = list(item.get("efforts") or [])
+        labels = {e: (item.get("labels") or {}).get(e) or EFFORT_NAMES.get(e, e) for e in efforts}
+        short = short_title(title)
+        options = [{"model": slug, "effort": e, "label": labels[e], "caption": short} for e in efforts] \
+            or [{"model": slug, "effort": "", "label": "默认", "caption": short}]
+        entries.append({"slug": slug, "title": title, "short": short, "efforts": efforts, "labels": labels,
+                        "default_effort": "", "options": options, "legacy": bool(item.get("legacy")), "retires": "",
+                        "priority": 0, "range": False})
+    return {"default": None, "slider": [], "models": entries, "slugs": {e["slug"]: e["efforts"] for e in entries}}
+
+
 def entry_id(version: dict[str, Any], options: list[dict[str, str]], taken: set[str]) -> str:
     """选择器一项的编号：“默认”是 auto；只有一个模型的就是这个模型；“即时 + 思考”那种（GPT-6.2 Sol、GPT-6）
     用即时那个模型（请求里只写它、不带档位就是即时，带档位就换成同一项里那一档的模型）。"""
@@ -103,6 +129,8 @@ def build_catalog(data: dict[str, Any] | None) -> dict[str, Any]:
     """一个账号的目录 → {"default", "slider", "models", "slugs"}，顺序和网页一样。"""
     data = data if isinstance(data, dict) else {}
     retiring, slugs = _retiring(data), _slugs(data)
+    thinking = _thinking_models(data)
+    titles = {str(m["slug"]): str(m["title"]) for m in _dicts(data.get("models")) if m.get("slug") and m.get("title")}
     entries: list[dict[str, Any]] = []
     taken: set[str] = set()
     for version in _dicts(data.get("versions")):
@@ -122,6 +150,17 @@ def build_catalog(data: dict[str, Any] | None) -> dict[str, Any]:
                                "description": str(t.get("subtitle") or "")}
                               for t in _dicts(p.get("service_tier_options")) if t.get("service_tier") and t["service_tier"] != "standard"]}
                    for p in presets]
+        if not range_ and not any(o["effort"] or o["model"] in thinking for o in options):
+            # 没有滑杆、只有“思考”开关的套餐：思考用的模型接成第二档
+            extra = next((s for s in (str(s) for s in version.get("slugs") or []) if s in thinking), "")
+            if extra:
+                options.append({"model": extra, "effort": "", "label": "思考", "caption": options[0]["caption"], "tiers": [],
+                                "think": True})
+        if not any(c.isalpha() for c in title) and titles.get(options[0]["model"]):
+            title = titles[options[0]["model"]]     # 这种套餐的目录里这一项只写了“6”，用模型自己的名字
+            short = short_title(title) if any(c.isalpha() for c in short_title(title)) else title
+            for o in options:
+                o["caption"] = short
         slug = entry_id(version, options, taken)
         taken.add(slug)
         used = [*(o["model"] for o in options), *(str(s) for s in version.get("slugs") or [])]
@@ -206,13 +245,20 @@ def fit_effort(catalog: dict[str, Any], model: str, effort: str) -> str:
 def resolve(catalog: dict[str, Any], model: str, effort: str) -> tuple[str, str]:
     """请求里的（模型、档位）→ 真正发给网页版的。写的是选择器一项的编号并带了档位时，换成这一项滑杆上那一档的模型
     （比如 gpt-6-2-instant + extended → gpt-6-2-thinking-wm 的 extended；auto + min → gpt-6.3-astra-wm 的 min），
-    没有这一档就用不超过它的最高一档；其余的只把档位调到这个模型有的档位上。"""
+    没有这一档就用不超过它的最高一档；只有“思考”开关的一项带了档位就换成思考的模型；
+    其余的只把档位调到这个模型有的档位上。"""
     entry = _entry_of(catalog, model)
     if entry and effort and entry.get("efforts"):
         level = _fit(sorted(entry["efforts"], key=rank), effort)
         hit = next((o for o in entry["options"] if o["effort"] == level), None)
         if hit:
             return hit["model"], hit["effort"]
+    switch = next((o for e in catalog.get("models") or [] for o in e.get("options") or [] if o.get("think")
+                   and (e is entry or o["model"] == model)), None)
+    if switch and effort:      # 只有“思考”开关的一项：带了档位就是开思考（最低档是不开），思考的模型自己没有档位
+        if switch["model"] == model or rank(effort) > 0:
+            return switch["model"], ""
+        return entry["options"][0]["model"], ""
     return model, fit_effort(catalog, model, effort)
 
 

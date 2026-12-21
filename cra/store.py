@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     last_refresh_at INTEGER NOT NULL DEFAULT 0,
     last_check_at   INTEGER NOT NULL DEFAULT 0,
     default_model   TEXT NOT NULL DEFAULT '',
+    model_choice    TEXT NOT NULL DEFAULT '',
     note            TEXT NOT NULL DEFAULT '',
     created_at      INTEGER NOT NULL DEFAULT 0,
     updated_at      INTEGER NOT NULL DEFAULT 0
@@ -124,7 +125,10 @@ CREATE TABLE IF NOT EXISTS files (
 ACCOUNT_FIELDS = {
     "label", "email", "plan", "access_token", "refresh_token", "session_token", "client_id", "expires_at", "proxy",
     "enabled", "status", "status_note", "cooldown_until", "last_refresh_at", "last_check_at", "default_model", "note",
+    "model_choice",
 }
+# 以后加的列：已有的库启动时补上
+ADDED_COLUMNS = {"accounts": {"model_choice": "TEXT NOT NULL DEFAULT ''"}}
 SECRET_FIELDS = ("access_token", "refresh_token", "session_token")
 CALL_FIELDS = ("at", "key_id", "endpoint", "model", "account_id", "stream", "ok", "error_code", "http_status",
                "duration_ms", "first_ms", "in_chars", "out_chars", "client_ip", "conversation_id")
@@ -154,6 +158,11 @@ class Store:
             self._db.execute("PRAGMA journal_mode = WAL")
             self._db.execute("PRAGMA synchronous = NORMAL")
             self._db.executescript(SCHEMA)
+            for table, columns in ADDED_COLUMNS.items():
+                have = {r["name"] for r in self._db.execute("PRAGMA table_info(%s)" % table)}
+                for name, kind in columns.items():
+                    if name not in have:
+                        self._db.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, name, kind))
 
     def close(self) -> None:
         with self._lock:

@@ -79,7 +79,24 @@ def _account_view(account: dict[str, Any]) -> dict[str, Any]:
     view["proxy"] = _public_proxy_ref(account["proxy"])
     view["usable"] = bool(account["enabled"] and account["access_token"] and account["status"] != "invalid"
                           and account["cooldown_until"] <= now())
+    try:    # 这个账号单独设的默认（模型、档位[、fast]）；没设是 None（用总览里的默认模型）
+        own = json.loads(account.get("model_choice") or "null")
+    except ValueError:
+        own = None
+    view["model_choice"] = own if isinstance(own, list) and len(own) >= 2 else None
     return view
+
+
+def _checked_choice(catalog: dict[str, Any], choice: Any) -> list[str]:
+    """后台要保存的（模型、档位[、速度]）：只收这份目录的选择器里有的。"""
+    if not isinstance(choice, list) or len(choice) not in (2, 3) or not all(isinstance(v, str) for v in choice):
+        raise ApiError(400, "bad_model", "请指定模型和档位")
+    if not catalogs.supports(catalog, choice[0], choice[1]):
+        raise ApiError(400, "bad_model", "当前账号不支持这个模型或档位")
+    tier = catalogs.normalize_tier(choice[2]) if len(choice) > 2 else ""
+    if tier and catalogs.fit_tier(catalog, choice[0], choice[1], tier) != tier:
+        raise ApiError(400, "bad_model", "这一档不能选快速")
+    return [choice[0], choice[1], tier] if tier else choice[:2]
 
 
 # ---- 登录 ----
@@ -230,10 +247,31 @@ async def update_account(request: Request, account_id: str):
         values["proxy"] = _proxy_ref(ctx, body["proxy"])
     if body.get("reset"):
         values.update({"status": "ok", "status_note": "", "cooldown_until": 0})
+    if "model_choice" in body:      # 空的（null、[]）是不单独设，跟着总的默认模型
+        if body["model_choice"]:
+            catalog = await ctx.pool.catalog(account)
+            if not catalog.get("models"):
+                raise ApiError(502, "upstream", "读不到这个账号的模型目录，稍后再试")
+            values["model_choice"] = json.dumps(_checked_choice(catalog, body["model_choice"]))
+        else:
+            values["model_choice"] = ""
     ctx.store.update_account(account_id, values)
     if "proxy" in values:
         await ctx.pool.drop_client(account_id)
     return {"account": _account_view(ctx.store.account(account_id) or account)}
+
+
+@router.get("/accounts/{account_id}/models", dependencies=[Depends(require_admin)])
+async def account_models(request: Request, account_id: str):
+    """这个账号自己的模型选择器目录（套餐不同，能选的不一样）。"""
+    ctx = ctx_of(request)
+    account = ctx.store.account(account_id)
+    if not account:
+        raise ApiError(404, "not_found", "没有这个账号")
+    catalog = await ctx.pool.catalog(account)
+    if not catalog.get("models"):
+        raise ApiError(502, "upstream", "读不到这个账号的模型目录，稍后再试")
+    return catalog
 
 
 @router.delete("/accounts/{account_id}", dependencies=[Depends(require_admin)])
@@ -469,16 +507,7 @@ async def settings_update(request: Request):
     ctx = ctx_of(request)
     body = await read_json(request)
     if "model_choice" in body:
-        choice = body["model_choice"]
-        if not isinstance(choice, list) or len(choice) not in (2, 3) or not all(isinstance(v, str) for v in choice):
-            raise ApiError(400, "bad_model", "请指定模型和档位")
-        catalog = await model_catalog(ctx)
-        if not catalogs.supports(catalog, choice[0], choice[1]):
-            raise ApiError(400, "bad_model", "当前账号不支持这个模型或档位")
-        tier = catalogs.normalize_tier(choice[2]) if len(choice) > 2 else ""
-        if tier and catalogs.fit_tier(catalog, choice[0], choice[1], tier) != tier:
-            raise ApiError(400, "bad_model", "这一档不能选快速")
-        ctx.store.set_setting("model_choice", json.dumps([choice[0], choice[1], tier] if tier else choice[:2]))
+        ctx.store.set_setting("model_choice", json.dumps(_checked_choice(await model_catalog(ctx), body["model_choice"])))
     if "default_proxy" in body:
         ctx.store.set_setting("default_proxy", _proxy_ref(ctx, body["default_proxy"]))
         for account in ctx.store.accounts():

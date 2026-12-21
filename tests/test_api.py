@@ -275,6 +275,93 @@ def test_model_picker_like_web(harness, monkeypatch):
                     ("gpt-6-2-instant", None, None), ("gpt-6.3-astra-wm", "min", "fast")]
 
 
+# 只有“思考”开关的套餐（Go）的目录：选择器里只有“即时”一档，思考用的模型写在 categories 里
+GO = {
+    "default_model_slug": "gpt-6",
+    "models": [{"slug": "gpt-6", "title": "GPT-6", "thinking_efforts": []}, {"slug": "gpt-6-t-mini", "title": "GPT-6", "thinking_efforts": []},
+               {"slug": "gpt-5-6-t-mini", "title": "GPT-5.6 Luna", "thinking_efforts": []}],
+    "versions": [{"id": "6", "enabled": True, "display_text": "最新 • 6", "display_text_for_intelligence": "6",
+                  "short_display_text_for_intelligence": "6", "slugs": ["gpt-6", "gpt-6-t-mini"], "intelligence_presets": [
+                      {"id": 0, "title": "即时", "model_slug": "gpt-6", "lane": "instant", "preset_type": "available"}]}],
+    "categories": [{"category": "gpt_6_reasoning_mini", "default_model": "gpt-6-t-mini", "model_lane": "thinking_mini", "model_version": "6"},
+                   {"category": "gpt_5_auto", "default_model": "gpt-6", "model_lane": "auto", "model_version": "6"}],
+}
+
+
+def test_thinking_switch_plan():
+    from cra.protocol.models import build_catalog, fit_tier, resolve, supports
+    catalog = build_catalog(GO)
+    assert [(m["slug"], m["title"]) for m in catalog["models"]] == [("gpt-6", "GPT-6")]
+    assert [(o["model"], o["effort"], o["label"], o["caption"], bool(o.get("think"))) for o in catalog["models"][0]["options"]] == [
+        ("gpt-6", "", "即时", "GPT-6", False), ("gpt-6-t-mini", "", "思考", "GPT-6", True)]
+    assert supports(catalog, "gpt-6-t-mini", "") and not supports(catalog, "gpt-6.3-astra-wm", "min")
+    # 请求里带了档位就是开思考（最低档是不开）；思考的模型自己没有档位，速度也没得选
+    assert resolve(catalog, "gpt-6", "") == ("gpt-6", "")
+    assert resolve(catalog, "gpt-6", "min") == ("gpt-6", "")
+    assert resolve(catalog, "gpt-6", "extended") == ("gpt-6-t-mini", "")
+    assert resolve(catalog, "gpt-6-t-mini", "standard") == ("gpt-6-t-mini", "")
+    assert fit_tier(catalog, "gpt-6-t-mini", "", "fast") == ""
+    # 有滑杆的套餐不多出“思考”这一档
+    assert not any(o.get("think") for m in build_catalog(MERGED)["models"] for o in m["options"])
+
+
+def test_account_has_its_own_default_model(harness, monkeypatch):
+    from conftest import FakeClient
+    from cra.upstream.client import ChatGPTClient
+    plus, go = harness.add_account("plus@example.com"), harness.add_account("go@example.com")
+    async def catalog(self, method, path, **kwargs):
+        return GO if self.account_id == go["id"] else MERGED
+    monkeypatch.setattr(FakeClient, "_json", catalog, raising=False)
+    monkeypatch.setattr(FakeClient, "models", ChatGPTClient.models)
+    harness.login()
+    headers = bearer(harness.api_key())
+    # 每个账号有自己的目录；只能存这个账号的选择器里有的
+    assert [m["slug"] for m in harness.admin("GET", "/accounts/%s/models" % go["id"]).json()["models"]] == ["gpt-6"]
+    assert harness.admin("GET", "/accounts/%s/models" % plus["id"]).json()["models"][0]["slug"] == "auto"
+    assert harness.admin("PATCH", "/accounts/" + go["id"], json={"model_choice": ["gpt-6.3-astra-wm", "min"]}).status_code == 400
+    saved = harness.admin("PATCH", "/accounts/" + go["id"], json={"model_choice": ["gpt-6-t-mini", ""]}).json()["account"]
+    assert saved["model_choice"] == ["gpt-6-t-mini", ""]
+    views = {a["id"]: a["model_choice"] for a in harness.admin("GET", "/accounts").json()["accounts"]}
+    assert views == {plus["id"]: None, go["id"]: ["gpt-6-t-mini", ""]}
+    assert harness.admin("PUT", "/settings", json={"model_choice": ["gpt-6.3-astra-wm", "min", "fast"]}).status_code == 200
+
+    def ask(only, **body):
+        for account in (plus, go):
+            harness.admin("PATCH", "/accounts/" + account["id"], json={"enabled": account is only})
+        harness.client.post("/v1/responses", headers=headers, json={"input": "x", **body})
+        account_id, payload = harness.upstream.payloads[-1]
+        assert account_id == only["id"]
+        return payload["model"], payload.get("thinking_effort", ""), payload.get("service_tier", "")
+
+    # 没指定模型：分到哪个账号就用哪个账号的默认；没单独设的用总的默认
+    assert ask(go) == ("gpt-6-t-mini", "", "")
+    assert ask(plus) == ("gpt-6.3-astra-wm", "min", "fast")
+    assert ask(go, model="default") == ("gpt-6-t-mini", "", "")
+    # 指定了模型的照请求里的来
+    assert ask(go, model="gpt-6") == ("gpt-6", "", "")
+    assert ask(go, model="gpt-6", reasoning={"effort": "high"}) == ("gpt-6-t-mini", "", "")
+    # 账号默认是“即时”时，请求里单独带档位就是这一次开思考
+    harness.admin("PATCH", "/accounts/" + go["id"], json={"model_choice": ["gpt-6", ""]})
+    assert ask(go) == ("gpt-6", "", "")
+    assert ask(go, reasoning={"effort": "medium"}) == ("gpt-6-t-mini", "", "")
+    # 改回跟随总的默认
+    assert harness.admin("PATCH", "/accounts/" + go["id"], json={"model_choice": None}).json()["account"]["model_choice"] is None
+    # 没单独设、总的默认模型这个套餐里又没有：用这个账号自己目录里的默认模型
+    assert ask(go) == ("gpt-6", "", "")
+    assert ask(plus) == ("gpt-6.3-astra-wm", "min", "fast")
+
+
+def test_old_database_gets_new_columns(tmp_path):
+    from cra.store import Store
+    old = Store(tmp_path / "cra.db")
+    old._db.execute("ALTER TABLE accounts DROP COLUMN model_choice")
+    old.close()
+    store = Store(tmp_path / "cra.db")
+    account = store.add_account({"access_token": "t", "model_choice": '["gpt-6", ""]'})
+    assert store.account(account["id"])["model_choice"] == '["gpt-6", ""]'
+    store.close()
+
+
 def test_max_handoff(harness):
     harness.add_account()
     def answer(payload, client):

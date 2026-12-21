@@ -371,12 +371,12 @@
   // 默认模型：和网页版的模型选择器一样。选了“默认”时上面一行是“模型名 档位 ›”；选了别的模型时是档位（蓝字）和
   // 模型名 ›，右上角“重置为默认”（回到默认 · 6.2 即时）；这一档能选“快速”时左上角是闪电。点模型名弹出“选择模型”：
   // 默认、每个系列最新的模型、旧版模型（子菜单，将下线的写日期）
-  function modelCard(choice) {
+  // 网页版那样的模型选择器。choice 是（模型、档位[、fast]），没有就停在第一项；path 是读哪份目录（总的，或者某个账号自己的）；
+  // 选的变了、读不出来时调 notify(能不能保存, 要显示的话)。
+  function modelPicker(choice, path, notify) {
     const stroke = { fill: "none", stroke: "currentColor", "stroke-width": 1.7, "stroke-linecap": "round", "stroke-linejoin": "round" };
     const value = h("strong", { "aria-live": "polite" }, "正在读取模型");
     const caption = h("button", { type: "button", class: "picker-model", "aria-haspopup": "menu", "aria-expanded": "false", disabled: true });
-    const status = h("span", { class: "hint", role: "status" });
-    const save = h("button", { class: "btn primary", disabled: true }, "保存");
     const reset = h("button", { type: "button", class: "picker-icon", title: "重置为默认", "aria-label": "重置为默认", hidden: true },
       svg("svg", { width: 16, height: 16, viewBox: "0 0 24 24", ...stroke }, svg("path", { d: "M3 12a9 9 0 1 0 3-6.7L3 8" }), svg("path", { d: "M3 3v5h5" })));
     const fast = h("button", { type: "button", class: "picker-icon tier", title: "快速", "aria-label": "快速", "aria-pressed": "false", hidden: true },
@@ -393,7 +393,7 @@
     const chevron = () => svg("svg", { class: "model-chevron", width: 14, height: 14, viewBox: "0 0 24 24", ...stroke, "stroke-width": 2 }, svg("path", { d: "m9 6 6 6-6 6" }));
     const retires = date => { const m = /^\d{4}-(\d{2})-(\d{2})/.exec(date || ""); return m ? "将于 " + Number(m[1]) + "月" + Number(m[2]) + "日 下线" : ""; };
     let pending = choice;
-    api("GET", "/models").then(({ models }) => {
+    api("GET", path).then(({ models }) => {
       const home = models.find(m => m.range) || null;     // “默认”那一项
       let current = null, quick = false;
       const close = () => { menu.hidden = older.hidden = true; caption.setAttribute("aria-expanded", "false"); };
@@ -417,8 +417,7 @@
         const fraction = Number(track.value) / Math.max(1, current.options.length - 1);
         fill.style.width = "calc(" + fraction * 100 + "% + " + (14 - 28 * fraction) + "px)";
         [...dots.children].forEach((dot, index) => dot.classList.toggle("on", index <= Number(track.value)));
-        status.textContent = "";
-        save.disabled = false;
+        notify(true, "");
       };
       const show = (entry, index) => {
         current = entry;
@@ -426,7 +425,7 @@
         rail.hidden = options.length < 2;
         if (!options.length || index < 0 || index >= options.length) {
           current = null;
-          save.disabled = true;
+          notify(false, "");
           value.hidden = false;
           value.textContent = "原设置暂不可用";
           caption.replaceChildren("选择模型", chevron());
@@ -444,15 +443,16 @@
         h("span", { class: "model-name" }, title, note ? h("small", {}, note) : null), on ? check() : tail || null);
       const draw = () => {
         const main = models.filter(m => !m.legacy), legacy = models.filter(m => m.legacy);
-        menu.replaceChildren(h("div", { class: "model-menu-title" }, "选择模型"),
+        menu.replaceChildren(...[h("div", { class: "model-menu-title" }, "选择模型"),
           ...main.map(m => row(m.title, retires(m.retires), current === m, () => choose(m))),
           legacy.length ? h("hr", {}) : null,
           legacy.length ? h("button", { type: "button", class: "model-row more" + (legacy.includes(current) ? " on" : ""), "aria-haspopup": "menu",
-            onclick: event => { event.stopPropagation(); older.hidden = !older.hidden; } }, h("span", { class: "model-name" }, "旧版模型"), chevron()) : null);
+            onclick: event => { event.stopPropagation(); older.hidden = !older.hidden; } }, h("span", { class: "model-name" }, "旧版模型"), chevron()) : null].filter(Boolean));
         older.replaceChildren(...legacy.map(m => row(m.title, retires(m.retires), current === m, () => choose(m))));
       };
       // 保存的是（模型、档位[、fast]）：同一档在“默认”和单独的模型里都有时按“默认”显示（发出去的请求一样）
       const restore = () => {
+        if (!choice) return show(home || models[0] || null, 0);
         quick = choice[2] === "fast";
         const at = entry => entry.options.findIndex(o => o.model === choice[0] && o.effort === choice[1]);
         const entry = [home, ...models].find(m => m && at(m) >= 0);
@@ -476,20 +476,42 @@
       reset.onclick = () => { quick = false; show(home, 0); close(); };
       track.oninput = paint;
       restore();
-    }).catch(err => { value.textContent = "读取失败"; status.textContent = err.message; });
+    }).catch(err => { value.textContent = "读取失败"; notify(false, err.message); });
+    return { node: picker, get: () => pending };
+  }
+
+  function modelCard(choice) {
+    const status = h("span", { class: "hint", role: "status" });
+    const save = h("button", { class: "btn primary", disabled: true }, "保存");
+    const picker = modelPicker(choice, "/models", (ok, text) => { status.textContent = text; save.disabled = !ok; });
     save.onclick = async () => {
-      const selected = pending;
+      const selected = picker.get();
       save.disabled = true;
       try {
         await api("PUT", "/settings", { model_choice: selected });
-        choice = selected;
-        if (pending === selected) status.textContent = "已保存";
+        if (picker.get() === selected) status.textContent = "已保存";
       } catch (err) { status.textContent = err.message; }
       finally { save.disabled = false; }
     };
     return h("div", { class: "card" },
       h("div", { class: "card-head" }, h("h2", {}, "默认模型"), status, save),
-      h("div", { class: "card-body" }, picker));
+      h("div", { class: "card-body" }, picker.node));
+  }
+
+  // 账号列表里“默认模型”那一格：没单独设就跟着总览里的；设了的读这个账号自己的目录，写成“GPT-6 · 思考”
+  function modelCell(a) {
+    const own = a.model_choice;
+    if (!own) return h("td", {}, h("span", { class: "faint" }, "跟随默认"));
+    const text = h("span", {}, own[0]);
+    api("GET", "/accounts/" + a.id + "/models").then(({ models }) => {
+      for (const m of models) {
+        const o = m.options.find(o => o.model === own[0] && o.effort === own[1]);
+        if (!o) continue;
+        text.textContent = (m.range ? m.title + " · " + (o.caption || "") + " " : m.title + " · ") + o.label + (own[2] === "fast" ? " · 快速" : "");
+        return;
+      }
+    }).catch(() => {});
+    return h("td", {}, text);
   }
 
   async function viewOverview(main) {
@@ -591,11 +613,12 @@
       return;
     }
     card.append(h("div", { class: "table-wrap" }, h("table", {},
-      h("thead", {}, h("tr", {}, h("th", {}, "账号"), h("th", {}, "套餐"), h("th", {}, "剩余额度"), h("th", {}, "状态"), h("th", {}, "令牌"),
+      h("thead", {}, h("tr", {}, h("th", {}, "账号"), h("th", {}, "套餐"), h("th", {}, "默认模型"), h("th", {}, "剩余额度"), h("th", {}, "状态"), h("th", {}, "令牌"),
         h("th", {}, "出口"), h("th", { class: "right" }, "成功 / 失败"), h("th", {}, ""))),
       h("tbody", {}, state.accounts.map((a) => h("tr", {},
         h("td", {}, h("strong", {}, a.label || a.email || a.id), h("span", { class: "sub" }, a.email && a.label !== a.email ? a.email : a.id)),
         h("td", {}, a.plan ? h("span", { class: "tag" }, a.plan) : h("span", { class: "faint" }, "—")),
+        modelCell(a),
         quotaCell(a),
         h("td", {}, accountStatus(a), a.status_note ? h("span", { class: "sub", title: a.status_note }, a.status_note.slice(0, 60)) : null),
         h("td", {}, tokenCell(a)),
@@ -647,13 +670,33 @@
     const enabled = h("input", { type: "checkbox" });
     enabled.checked = !!a.enabled;
     const reset = h("input", { type: "checkbox" });
+    // 默认模型：套餐不一样的账号可以各设各的；没单独设就跟着总览里的默认模型
+    const mode = h("select", {}, h("option", { value: "" }, "跟随总览里的默认模型"), h("option", { value: "own" }, "单独设置"));
+    mode.value = a.model_choice ? "own" : "";
+    const pickerNote = h("div", { class: "hint", role: "status" });
+    const own = h("div", { class: "own-model", hidden: true });
+    let picker = null, pickerOk = false;
+    const showOwn = () => {
+      own.hidden = mode.value !== "own";
+      if (own.hidden || picker) return;
+      picker = modelPicker(a.model_choice, "/accounts/" + a.id + "/models", (ok, text) => { pickerOk = ok; pickerNote.textContent = text; });
+      picker.node.classList.add("in-dialog");
+      own.append(picker.node, pickerNote);
+    };
+    mode.onchange = showOwn;
+    showOwn();
     const body = h("div", {}, field("名字", label), field("备注", note), field("出口", proxy, "这个账号的请求走哪个出口；选“默认出口”就跟着代理页的设置。"),
+      h("div", { class: "field" }, h("span", {}, "默认模型"), mode, h("div", { class: "hint" }, "请求没指定模型时，分到这个账号就用这里选的。"), own),
       h("label", { class: "switch field" }, enabled, "启用这个账号"),
       a.status !== "ok" || a.cooldown_until > now() ? h("label", { class: "switch field" }, reset, "清除失效 / 冷却状态") : null);
     const ok = await dialog({ title: "编辑账号", body, ok: "保存", onOk: async () => {
       const patch = { label: label.value, note: note.value, enabled: enabled.checked, reset: reset.checked };
       const p = proxy.getValue();
       if (p !== null) patch.proxy = p;
+      if (mode.value === "own") {
+        if (!pickerOk) throw new Error("这个账号的模型目录还没读出来，稍后再试");
+        patch.model_choice = picker.get();
+      } else if (a.model_choice) patch.model_choice = null;
       await api("PATCH", "/accounts/" + a.id, patch);
     } });
     if (ok) render();

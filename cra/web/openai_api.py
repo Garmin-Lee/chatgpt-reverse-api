@@ -21,7 +21,7 @@ from ..service import ASTRA, INSTANT, SOL, ChatOutcome, ChatRequest, run_chat
 from ..upstream.errors import UpstreamError
 from ..upstream.payload import OutgoingMessage
 from .common import (ApiError, Caller, CallLog, chain_first, close_quietly, ctx_of, error_body, read_json, require_key, sse,
-                     model_catalog, model_choice, upstream_response, with_heartbeat)
+                     default_asked, model_catalog, model_choice, upstream_response, with_heartbeat)
 
 router = APIRouter()
 ROLE_MAP = {"system": "system", "developer": "system", "user": "user", "assistant": "assistant", "tool": "user", "function": "user"}
@@ -114,7 +114,7 @@ async def chat_completions(request: Request, caller: Caller = Depends(require_ke
     want_reasoning = bool(body.get("include_reasoning"))
     req = ChatRequest(messages=messages, model=model, temporary=body.get("store") is not True, effort=effort,
                       service_tier=tier, fallback_model=body.get("fallback_model"),
-                      reasoning=want_reasoning)
+                      reasoning=want_reasoning, **default_asked(body.get("model"), _effort(body), body.get("service_tier")))
     log = CallLog(request, caller, "chat.completions", model=model, stream=stream, in_chars=in_chars)
     outcome = ChatOutcome()
     events = run_chat(ctx.pool, req, outcome)

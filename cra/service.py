@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any, AsyncIterator
 
 from .pool import AccountPool
+from .protocol import models as catalogs
 from .protocol.answer import AnswerAssembler, Event
 from .protocol.document import ConversationDocument
 from .upstream.errors import MODEL_CAP_CODES, UpstreamError
@@ -34,6 +35,9 @@ class ChatRequest:
     temporary: bool = False
     effort: str = ""
     service_tier: str = ""     # 速度：fast 是网页滑杆上的闪电（快速）
+    use_default: bool = False  # 请求没指定模型：选中的账号自己设了默认模型就用它的（model 等是总的默认）
+    asked_effort: str = ""     # 请求里自己写的档位、速度（没指定模型时也可以单独写），盖过账号默认设置里的
+    asked_tier: str = ""
     reasoning: bool = False
     regenerate: bool = False   # 重新回答：parent_message_id 是要重答的那条回答，往上找到它的提问，在提问前面那条消息下面重新问
     snapshots: bool = False    # 每次这一轮的消息有变化就交出一个 snapshot 事件（Responses 接口按它算输出项）
@@ -61,24 +65,37 @@ async def run_chat(pool: AccountPool, req: ChatRequest, outcome: ChatOutcome | N
     req.snapshots 时还有 snapshot {"messages": 这一轮到目前为止的消息, "final": 是不是已经答完}。
 
     会话和账号是绑定的：接着问（带 conversation_id）时只能用原来的账号，出错不换。
+    请求没指定模型（req.use_default）时，模型在挑好账号以后定：这个账号单独设了默认模型就用它的；
+    没单独设、总的默认模型又不在这个账号的套餐里时，用这个账号自己目录里的默认模型。
     新会话在还没输出任何东西之前遇到令牌失效、额度用完、被拦截，会换一个账号重来。
     """
     outcome = outcome or ChatOutcome()
     fixed = bool(req.account_id)
     tried: set[str] = set()
     refreshed: set[str] = set()
+    capped_out: set[str] = set()
     while True:
-        model = req.model
-        excluded = tried.copy()
+        account = pool.pick(req.account_id, exclude=tried | capped_out)
+        model, effort, tier = req.model, req.effort, req.service_tier
+        own = pool.own_choice(account) if req.use_default else None
+        if own:
+            catalog = await pool.catalog(account)
+            model, effort = catalogs.resolve(catalog, own[0], req.asked_effort or own[1])
+            tier = catalogs.fit_tier(catalog, model, effort, req.asked_tier or own[2])
+        elif req.use_default and model != catalogs.AUTO:
+            # 没单独设的账号用总的默认；这个账号的套餐里没有这个模型（或这一档）时，用它自己目录里的默认模型
+            catalog = await pool.catalog(account)
+            if catalog.get("models") and catalog.get("default") and not catalogs.supports(catalog, model, effort):
+                model, effort, tier = str(catalog["default"]["model"]), "", ""
         if model == ASTRA:
             capped, exhausted = await pool.astra_caps()
             if exhausted:
-                model = SOL if req.fallback_model == SOL else INSTANT
-            elif req.account_id in capped:
-                raise UpstreamError("rate_limited", "原会话账号的模型额度已用完")
-            else:
-                excluded.update(capped)
-        account = pool.pick(req.account_id, exclude=excluded)
+                model, effort, tier = (SOL if req.fallback_model == SOL else INSTANT), "", ""
+            elif account["id"] in capped:
+                if fixed:
+                    raise UpstreamError("rate_limited", "原会话账号的模型额度已用完")
+                capped_out.add(account["id"])
+                continue
         outcome.model = model
         account_id = account["id"]
         outcome.account_id = account_id
@@ -100,8 +117,7 @@ async def run_chat(pool: AccountPool, req: ChatRequest, outcome: ChatOutcome | N
             messages = await _materialize(client, req.messages)
             payload = conversation_payload(
                 messages, model=model, conversation_id=req.conversation_id, parent_message_id=parent,
-                temporary=req.temporary, effort=req.effort if model == req.model else "",
-                service_tier=req.service_tier if model == req.model else "", timezone_name=pool.settings.timezone,
+                temporary=req.temporary, effort=effort, service_tier=tier, timezone_name=pool.settings.timezone,
             )
             assembler = AnswerAssembler(reasoning=req.reasoning)
             handoff = ""
