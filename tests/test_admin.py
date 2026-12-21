@@ -51,6 +51,45 @@ def test_import_account_never_echoes_tokens(harness):
     assert r.status_code == 400 and r.json()["error"]["code"] == "bad_credentials"
 
 
+def test_relogin_replaces_tokens_and_keeps_the_account(harness):
+    harness.login()
+    old_token = access_token("re@example.com", exp=1_000_000_000)
+    account = harness.add_account("re@example.com", access_token=old_token, refresh_token="dead-refresh", client_id="app_old",
+                                  expires_at=1_000_000_000, status="invalid", status_note="refresh token 续期失败", label="老号",
+                                  proxy="direct", model_choice='["gpt-6", "thinking"]')
+    harness.store.count_use(account["id"], True)
+    harness.store.count_use(account["id"], False)
+    other = harness.add_account("other@example.com")
+    # 登录成了别的账号：不换，原来的令牌也不动
+    r = harness.admin("POST", "/accounts", json={"kind": "auto", "payload": access_token("stranger@example.com"), "account": account["id"]})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "account_mismatch"
+    assert harness.store.account(account["id"])["access_token"] == old_token
+    r = harness.admin("POST", "/accounts", json={"kind": "auto", "payload": access_token("re@example.com"), "account": "acc_missing"})
+    assert r.status_code == 404
+    # 用同一个账号的新凭证重新登录：编号、名字、出口、默认模型、次数都留着，令牌整套换掉
+    new_token = access_token("RE@example.com", plan="go")
+    session = json.dumps({"user": {"email": "RE@example.com"}, "accessToken": new_token, "sessionToken": "fresh-session"})
+    r = harness.admin("POST", "/accounts", json={"kind": "session", "payload": session, "account": account["id"], "label": "不该改", "proxy": ""})
+    assert r.status_code == 200, r.text
+    assert new_token not in r.text and "fresh-session" not in r.text
+    data = r.json()
+    assert data["relogin"] is True and data["account"]["id"] == account["id"]
+    view = data["account"]
+    assert view["label"] == "老号" and view["proxy"] == "direct" and view["model_choice"] == ["gpt-6", "thinking"]
+    assert view["status"] == "ok" and view["status_note"] == "" and view["usable"] and view["plan"] == "go"
+    assert view["success"] == 1 and view["failure"] == 1
+    saved = harness.store.account(account["id"])
+    assert saved["access_token"] == new_token and saved["session_token"] == "fresh-session"
+    assert saved["refresh_token"] == "" and saved["client_id"] != "app_old" and saved["expires_at"] == 4_102_444_800
+    assert len(harness.store.accounts()) == 2 and harness.store.account(other["id"])["access_token"] == other["access_token"]
+    # OAuth 这条路也认 account：登录过期时照常报错，账号不存在是 404
+    flow = harness.admin("POST", "/oauth/start", json={"client": "platform"}).json()["flow"]
+    r = harness.admin("POST", "/oauth/finish", json={"flow": flow, "callback": "http://localhost/cb?code=x&state=wrong", "account": account["id"]})
+    assert r.status_code == 400
+    r = harness.admin("POST", "/oauth/finish", json={"flow": flow, "callback": "http://localhost/cb?code=x", "account": "acc_missing"})
+    assert r.status_code == 404
+
+
 def test_account_edit_check_delete(harness):
     harness.login()
     account = harness.add_account()

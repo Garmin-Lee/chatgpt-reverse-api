@@ -605,7 +605,7 @@
     const data = await api("GET", "/accounts");
     state.accounts = data.accounts;
     main.append(head("账号", "账号池里的 ChatGPT 账号。请求会分给当前空闲的可用账号；接着问的会话固定用原来的账号。",
-      h("button", { class: "btn primary", onclick: addAccountDialog }, "添加账号")));
+      h("button", { class: "btn primary", onclick: () => addAccountDialog() }, "添加账号")));
     const card = h("div", { class: "card" });
     main.append(card);
     if (!state.accounts.length) {
@@ -627,6 +627,7 @@
         h("td", {}, h("div", { class: "row-actions" },
           h("button", { class: "btn small", onclick: (e) => checkAccount(a, e.target) }, "检测"),
           a.can_refresh ? h("button", { class: "btn small", onclick: (e) => refreshAccount(a, e.target) }, "续期") : null,
+          h("button", { class: "btn small" + (needsLogin(a) ? " primary" : ""), onclick: () => addAccountDialog(a) }, "重新登录"),
           h("button", { class: "btn small", onclick: () => editAccountDialog(a) }, "编辑"),
           h("button", { class: "btn small danger", onclick: () => deleteAccount(a) }, "删除")))))))));
   }
@@ -702,10 +703,16 @@
     if (ok) render();
   }
 
-  async function addAccountDialog() {
+  // 令牌失效、过期，或者续期不了：要重新登录才能接着用
+  function needsLogin(a) {
+    return a.status === "invalid" || !a.has_access_token || (a.expires_at > 0 && a.expires_at <= now());
+  }
+
+  // 添加账号；带上 target 是给这个账号重新登录（只换令牌，名字、出口、默认模型和名下的会话都留着）
+  async function addAccountDialog(target) {
     const tabs = h("div", { class: "seg-control", role: "tablist" });
-    const paste = pastePane();
-    const oauth = oauthPane();
+    const paste = pastePane(target);
+    const oauth = oauthPane(target);
     let mode = "paste";
     const panes = { paste, oauth };
     const body = h("div", {}, tabs, paste.el, oauth.el);
@@ -720,14 +727,17 @@
       tabs.append(b);
     });
     oauth.el.classList.add("hidden");
-    const result = await dialog({ title: "添加账号", body, ok: "添加", wide: true, onOk: () => panes[mode].submit() });
+    const result = await dialog(target
+      ? { title: "重新登录", desc: "给“" + (target.label || target.email || target.id) + "”换一套新的令牌。名字、出口、默认模型和它名下的会话都不变。",
+          body, ok: "重新登录", wide: true, onOk: () => panes[mode].submit() }
+      : { title: "添加账号", body, ok: "添加", wide: true, onOk: () => panes[mode].submit() });
     if (result && result.account) {
       try { await api("POST", "/accounts/" + result.account.id + "/check"); } catch (_) { /* 检测失败也先加上，列表里会显示原因 */ }
       render();
     }
   }
 
-  function pastePane() {
+  function pastePane(target) {
     const kind = h("select", {},
       h("option", { value: "auto" }, "自动识别"),
       h("option", { value: "session" }, "session JSON（chatgpt.com/api/auth/session）"),
@@ -740,20 +750,21 @@
     const el = h("div", {},
       field("凭证类型", kind),
       field("凭证", payload, "推荐：浏览器登录 chatgpt.com 后打开 https://chatgpt.com/api/auth/session ，复制整页内容贴进来。只有 access token 的账号过期后不能自动续期。"),
-      field("名字", label), field("出口", proxy));
+      target ? null : field("名字", label), target ? null : field("出口", proxy));
     return {
       el,
       submit: async () => {
         if (!payload.value.trim()) throw new Error("请先粘贴凭证");
+        if (target) return api("POST", "/accounts", { kind: kind.value, payload: payload.value, account: target.id });
         const res = await api("POST", "/accounts", { kind: kind.value, payload: payload.value, label: label.value, proxy: proxy.getValue() || "" });
         return res;
       },
     };
   }
 
-  function oauthPane() {
+  function oauthPane(target) {
     const client = h("select", {}, h("option", { value: "platform" }, "OpenAI 平台登录（推荐）"), h("option", { value: "codex" }, "Codex 登录"));
-    const email = h("input", { type: "text", placeholder: "可选：预先填好登录邮箱" });
+    const email = h("input", { type: "text", placeholder: "可选：预先填好登录邮箱", value: (target && target.email) || "" });
     const linkBox = h("div", { class: "hidden" });
     const callback = h("textarea", { placeholder: "登录后浏览器跳转到的整段地址（…/auth/callback?code=…&state=…）", spellcheck: "false" });
     const label = h("input", { type: "text", placeholder: "不填就用邮箱" });
@@ -770,7 +781,8 @@
         linkBox.textContent = "";
         linkBox.append(
           h("ol", { class: "oauth-steps" },
-            h("li", {}, "点“打开授权页”，在新标签页登录要添加的 ChatGPT 账号。"),
+            h("li", {}, target ? "点“打开授权页”，在新标签页登录这个 ChatGPT 账号（" + (target.email || target.label || target.id) + "）。"
+              : "点“打开授权页”，在新标签页登录要添加的 ChatGPT 账号。"),
             h("li", {}, "登录完浏览器会跳到 " + res.redirect_uri + "（页面打不开或报错都没关系）。"),
             h("li", {}, "立刻把地址栏里的整段地址复制下来，贴到下面。链接 15 分钟内有效。")),
           h("div", { class: "inline" }, open, copyBtn), h("div", { class: "link-box" }, res.url));
@@ -786,12 +798,14 @@
       field("邮箱", email),
       h("div", { class: "field" }, genBtn),
       linkBox,
-      field("回调地址", callback), field("名字", label), field("出口", proxy, "换令牌和以后的请求都走这个出口。"));
+      field("回调地址", callback, target ? "换令牌走这个账号现在的出口（" + proxyLabel(target.proxy) + "）。" : null),
+      target ? null : field("名字", label), target ? null : field("出口", proxy, "换令牌和以后的请求都走这个出口。"));
     return {
       el,
       submit: async () => {
         if (!flow) throw new Error("先生成授权链接并登录");
         if (!callback.value.trim()) throw new Error("请把跳转后的地址贴进来");
+        if (target) return api("POST", "/oauth/finish", { flow, callback: callback.value.trim(), account: target.id });
         return api("POST", "/oauth/finish", { flow, callback: callback.value.trim(), label: label.value, proxy: proxy.getValue() || "" });
       },
     };

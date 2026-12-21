@@ -192,7 +192,8 @@ async def add_account(request: Request):
         creds = parse_import(str(body.get("kind") or "auto"), str(body.get("payload") or ""))
     except CredentialError as exc:
         raise ApiError(400, "bad_credentials", str(exc))
-    proxy_ref = _proxy_ref(ctx, body.get("proxy"))
+    target = _relogin_target(ctx, body)
+    proxy_ref = target["proxy"] if target else _proxy_ref(ctx, body.get("proxy"))
     proxy = ctx.pool.resolve_proxy(proxy_ref)
     try:
         if not creds.get("access_token") and creds.get("refresh_token"):
@@ -207,7 +208,41 @@ async def add_account(request: Request):
         raise ApiError(400, "refresh_failed", exc.message)
     except UpstreamError as exc:
         return upstream_response(exc)
+    if target:
+        return await _relogin(ctx, target, creds)
     return _save_account(ctx, creds, label=str(body.get("label") or ""), proxy_ref=proxy_ref, note=str(body.get("note") or ""))
+
+
+def _relogin_target(ctx: Any, body: dict[str, Any]) -> dict[str, Any] | None:
+    """请求里带了 account（账号编号）就是给这个账号重新登录：只换它的令牌，别的都不动。"""
+    account_id = str(body.get("account") or "")
+    if not account_id:
+        return None
+    account = ctx.store.account(account_id)
+    if not account:
+        raise ApiError(404, "not_found", "没有这个账号")
+    return account
+
+
+async def _relogin(ctx: Any, target: dict[str, Any], creds: dict[str, Any]) -> dict[str, Any]:
+    """重新登录：账号编号、名字、出口、默认模型、成功失败次数都留着（名下的会话和文件还能接着用），
+    令牌整套换成新的。原来的 refresh token、session token 一个不留，免得自动续期又拿失效的去换。"""
+    email = str(creds.get("email") or "")
+    if email and target["email"] and email.lower() != target["email"].lower():
+        raise ApiError(400, "account_mismatch", "登录的是 %s，不是这个账号（%s）。要加别的账号请用“添加账号”" % (email, target["email"]))
+    if email and not target["email"]:
+        other = next((a for a in ctx.store.accounts() if a["id"] != target["id"] and a["email"].lower() == email.lower()), None)
+        if other:
+            raise ApiError(400, "account_mismatch", "%s 已经在账号列表里了（%s）" % (email, other["label"] or other["id"]))
+    values: dict[str, Any] = {k: creds.get(k) or "" for k in ("access_token", "refresh_token", "session_token", "client_id")}
+    values.update({"expires_at": int(creds.get("expires_at") or 0), "last_refresh_at": now(),
+                   "status": "ok", "status_note": "", "cooldown_until": 0})
+    for key in ("email", "plan"):
+        if creds.get(key):
+            values[key] = creds[key]
+    ctx.store.update_account(target["id"], values)
+    await ctx.pool.forget(target["id"])
+    return {"account": _account_view(ctx.store.account(target["id"]) or target), "updated": True, "relogin": True}
 
 
 def _save_account(ctx: Any, creds: dict[str, Any], *, label: str, proxy_ref: str, note: str = "") -> dict[str, Any]:
@@ -338,7 +373,8 @@ async def oauth_start(request: Request):
 async def oauth_finish(request: Request):
     ctx = ctx_of(request)
     body = await read_json(request)
-    proxy_ref = _proxy_ref(ctx, body.get("proxy"))
+    target = _relogin_target(ctx, body)
+    proxy_ref = target["proxy"] if target else _proxy_ref(ctx, body.get("proxy"))
     try:
         tokens = await ctx.oauth.finish(str(body.get("flow") or ""), str(body.get("callback") or ""),
                                         profile=ctx.pool.profile, proxy=ctx.pool.resolve_proxy(proxy_ref))
@@ -347,6 +383,8 @@ async def oauth_finish(request: Request):
     except UpstreamError as exc:
         return upstream_response(exc)
     creds = {**tokens, **{k: v for k, v in token_facts(tokens["access_token"]).items() if k != "client_id"}}
+    if target:
+        return await _relogin(ctx, target, creds)
     return _save_account(ctx, creds, label=str(body.get("label") or ""), proxy_ref=proxy_ref)
 
 

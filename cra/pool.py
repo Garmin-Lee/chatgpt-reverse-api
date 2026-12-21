@@ -179,6 +179,12 @@ class AccountPool:
         if cached:
             await _close(cached[1])
 
+    async def forget(self, account_id: str) -> None:
+        """账号换了一套令牌（重新登录）：原来的连接、额度和模型目录的缓存都不要了。"""
+        await self.drop_client(account_id)
+        self._usage.pop(account_id, None)
+        self._catalogs.pop(account_id, None)
+
     # ---- 续期 ----
 
     async def refresh(self, account_id: str, *, force: bool = True) -> dict[str, Any]:
